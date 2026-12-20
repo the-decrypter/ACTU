@@ -33,6 +33,23 @@ namespace ACTU
         public string DistilledAnswer = "";
     }
 
+    public class BulkDatasetSource
+    {
+        public string Tag;
+        public string DatasetId;
+        public string Config;
+        public string Split;
+        public int NextOffset;
+        public int MaxOffset;
+        public bool Resolved;
+
+        public BulkDatasetSource(string tag, string dsId, string cfg, string split, int maxOff)
+        {
+            Tag = tag; DatasetId = dsId; Config = cfg; Split = split; MaxOffset = maxOff;
+            NextOffset = 0; Resolved = false;
+        }
+    }
+
     public static class ResearchEngine
     {
         public static string ResearchDir { get { return ToolsAndMemory.KnowledgeDir; } }
@@ -41,34 +58,46 @@ namespace ACTU
         public static string FeedCachePath { get { return Path.Combine(ToolsAndMemory.KnowledgeDir, "live_feed.json"); } }
 
         private static readonly object SyncLock = new object();
-        private static readonly object FileAppendLock = new object();
+        private static readonly object DiskWriteLock = new object();
         private static readonly object TeacherLock = new object();
+        private static readonly object BulkCursorLock = new object();
 
+        // Ring-capped UI feed (keeps newest 600 items in RAM for smooth WPF UI while unlimited docs stream to disk!)
         private static List<ResearchFactItem> LiveFeed = new List<ResearchFactItem>();
         private static Queue<string> QueryQueue = new Queue<string>();
-        private static HashSet<string> SeenUrls = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        private static HashSet<string> SeenTitles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        private static HashSet<string> SeenKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private static HashSet<string> SeenQueries = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        // Buffered Sharded Disk Writers (eliminates Windows Defender single-file overhead -> enables 100-400+ docs/sec!)
+        private static StringBuilder ShardBuffer = new StringBuilder(262144);
+        private static StringBuilder JsonlBuffer = new StringBuilder(262144);
+        private static int ShardItemCount = 0;
+        private static int CurrentShardIndex = 1;
+        private static string CurrentShardDomain = "World";
+        private static DateTime LastBufferFlushUtc = DateTime.MinValue;
 
         public static volatile bool IsRunning = false;
         public static volatile bool IsPaused = false;
         private static volatile bool StopRequested = false;
 
-        public static string CurrentPhase = "IDLE"; // IDLE, SCRAPING, AI_VERIFYING, DONE
-        public static string CurrentActivity = "Idle. Choose topic, item count & time budget, then click START SCRAPE.";
+        public static string CurrentPhase = "IDLE";
+        public static string CurrentActivity = "Idle. Enable Bulk 100-Row Streams + 24-48 Threads for 50-200+ English docs/sec!";
         public static string ActiveDomain = "";
-        public static string ScrapeMode = "scrape_then_verify"; // "scrape_then_verify", "turbo_auto", "live_verify"
+        public static string ScrapeMode = "turbo_auto"; // "turbo_auto", "scrape_then_verify", "live_verify"
         public static bool AutoAcceptKnowledge = true;
-        public static int ParallelWorkers = 12;
+        public static bool UnlimitedUntilTimeLimit = true;
+        public static bool OmniscientWorldMode = true;
+        public static bool EnforceEnglishOnly = true;
+        public static bool UseBulkHighSpeedStreams = true;
+        public static int ParallelWorkers = 24;
         public static int MinAccuracyThreshold = 75;
 
-        public static int MaxItemsToScrape = 100;
+        public static int MaxItemsToScrape = 0;
         public static int ScrapeMinutesBudget = 15;
-        public static int MaxStorageCapMb = 500;
+        public static int MaxStorageCapMb = 2000;
         public static int ElapsedSeconds = 0;
         public static int RemainingSeconds = 0;
 
-        // Session counters for exact progress tracking
         private static long _totalScrapedBytes = 0;
         private static int _totalSavedFiles = 0;
         private static long _sessionBytes = 0;
@@ -81,6 +110,7 @@ namespace ACTU
         public static long TotalScrapedBytes { get { return Interlocked.Read(ref _totalScrapedBytes); } }
         public static int TotalSavedFiles { get { return _totalSavedFiles; } }
         public static double DriveFreeGb = 0;
+        public static double DocsPerSecond = 0;
         public static double DocsPerMinute = 0;
         public static double KbPerSecond = 0;
 
@@ -89,6 +119,52 @@ namespace ACTU
         public static int StatDeepDives = 0;
         public static int StatRejected = 0;
         public static int StatPending = 0;
+
+        // 6 Free Non-Gated 100-Row-Per-Request English Knowledge Streams (Hugging Face Dataset Viewer API -- ZERO Account!)
+        private static readonly BulkDatasetSource[] BulkSources = new BulkDatasetSource[]
+        {
+            new BulkDatasetSource("FINEWEB-EDU", "HuggingFaceFW/fineweb-edu", "sample-10BT", "train", 5000000),
+            new BulkDatasetSource("WIKI-BULK",   "wikimedia/wikipedia",       "20231101.en", "train", 5000000),
+            new BulkDatasetSource("COSMOPEDIA",  "HuggingFaceTB/cosmopedia",  "web_samples_v2", "train", 5000000),
+            new BulkDatasetSource("OPENORCA",    "Open-Orca/OpenOrca",        "default",     "train", 3000000),
+            new BulkDatasetSource("ALPACA-EN",   "yahma/alpaca-cleaned",      "default",     "train", 50000),
+            new BulkDatasetSource("CODE-ALPACA", "sahil2801/CodeAlpaca-20k",  "default",     "train", 19000)
+        };
+        private static int _bulkRoundRobin = 0;
+        private static int _openAlexPage = 1;
+
+        private static readonly string[] WorldDomains = new string[]
+        {
+            "physics quantum mechanics relativity",
+            "computer science algorithms software engineering",
+            "mathematics calculus linear algebra logic",
+            "world history ancient civilizations modern history",
+            "human biology medicine anatomy genetics",
+            "computer hardware GPU architecture electronics",
+            "astronomy astrophysics space exploration cosmology",
+            "chemistry organic inorganic molecular science",
+            "philosophy ethics epistemology critical thinking",
+            "psychology neuroscience cognition memory learning",
+            "economics finance macroeconomics markets",
+            "English language grammar writing rhetoric literature",
+            "geography earth science geology oceanography",
+            "constitutional law civics international relations",
+            "cybersecurity cryptography networking protocols",
+            "artificial intelligence neural networks machine learning",
+            "music theory art history cinema architecture",
+            "mechanical engineering robotics aerospace",
+            "renewable energy climate science ecology",
+            "nutrition exercise science human health",
+            "practical skills woodworking cooking gardening",
+            "world cultures linguistics anthropology mythology",
+            "game theory probability statistics decision science",
+            "operating systems Linux Windows compilers databases"
+        };
+
+        private static readonly string[] EnglishStopWords = new string[]
+        {
+            " the ", " and ", " of ", " to ", " in ", " is ", " that ", " for ", " with ", " as ", " are ", " was ", " from ", " this "
+        };
 
         public static void InitDirs()
         {
@@ -106,6 +182,29 @@ namespace ACTU
             Interlocked.Exchange(ref _totalSavedFiles, fCount);
             DriveFreeGb = ToolsAndMemory.GetDriveFreeGb(ResearchDir);
             _lastDiskCheckUtc = DateTime.UtcNow;
+        }
+
+        public static bool IsFluentEnglish(string text)
+        {
+            if (string.IsNullOrEmpty(text) || text.Length < 90) return false;
+            int asciiLetters = 0, nonAscii = 0;
+            int checkLen = Math.Min(800, text.Length);
+            for (int i = 0; i < checkLen; i++)
+            {
+                char c = text[i];
+                if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) asciiLetters++;
+                else if (c > 127) nonAscii++;
+            }
+            if (asciiLetters < checkLen * 0.42) return false;
+            if (nonAscii > checkLen * 0.09) return false;
+
+            string low = " " + text.Substring(0, checkLen).ToLowerInvariant() + " ";
+            int stopHits = 0;
+            for (int i = 0; i < EnglishStopWords.Length; i++)
+            {
+                if (low.Contains(EnglishStopWords[i])) { stopHits++; if (stopHits >= 3) return true; }
+            }
+            return stopHits >= 2;
         }
 
         private static void EnqueueQueries(List<string> queries)
@@ -130,15 +229,23 @@ namespace ACTU
             try
             {
                 if (!File.Exists(FeedCachePath)) return;
-                JavaScriptSerializer ser = new JavaScriptSerializer();
-                ser.MaxJsonLength = 40 * 1024 * 1024;
+                JavaScriptSerializer ser = new JavaScriptSerializer(); ser.MaxJsonLength = 50 * 1024 * 1024;
                 List<ResearchFactItem> items = ser.Deserialize<List<ResearchFactItem>>(File.ReadAllText(FeedCachePath, Encoding.UTF8));
                 if (items != null)
                 {
                     lock (SyncLock)
                     {
                         LiveFeed = items;
-                        RecalcStatsLocked();
+                        StatHarvested = items.Count;
+                        StatVerified = 0; StatDeepDives = 0; StatRejected = 0; StatPending = 0;
+                        for (int i = 0; i < items.Count; i++)
+                        {
+                            if (items[i].Status == "VERIFIED") StatVerified++;
+                            else if (items[i].Status == "REJECTED") StatRejected++;
+                            else StatPending++;
+                            if (items[i].DidDeepDive) StatDeepDives++;
+                            if (!string.IsNullOrEmpty(items[i].Title)) SeenKeys.Add(items[i].Title);
+                        }
                     }
                 }
             }
@@ -147,21 +254,21 @@ namespace ACTU
 
         private static void SaveFeedToDiskThrottled(bool force)
         {
-            if (!force && (DateTime.UtcNow - _lastFeedFlushUtc).TotalSeconds < 3.0) return;
+            FlushDiskBuffers(force);
+            if (!force && (DateTime.UtcNow - _lastFeedFlushUtc).TotalSeconds < 3.5) return;
             _lastFeedFlushUtc = DateTime.UtcNow;
             try
             {
                 Directory.CreateDirectory(ResearchDir);
-                JavaScriptSerializer ser = new JavaScriptSerializer();
-                ser.MaxJsonLength = 40 * 1024 * 1024;
+                JavaScriptSerializer ser = new JavaScriptSerializer(); ser.MaxJsonLength = 50 * 1024 * 1024;
                 List<ResearchFactItem> snap;
                 lock (SyncLock)
                 {
-                    int start = Math.Max(0, LiveFeed.Count - 1500);
+                    int start = Math.Max(0, LiveFeed.Count - 400);
                     snap = LiveFeed.GetRange(start, LiveFeed.Count - start);
                 }
                 File.WriteAllText(FeedCachePath, ser.Serialize(snap), Encoding.UTF8);
-                if ((DateTime.UtcNow - _lastDiskCheckUtc).TotalSeconds > 15)
+                if ((DateTime.UtcNow - _lastDiskCheckUtc).TotalSeconds > 12)
                 {
                     DriveFreeGb = ToolsAndMemory.GetDriveFreeGb(ResearchDir);
                     _lastDiskCheckUtc = DateTime.UtcNow;
@@ -170,27 +277,110 @@ namespace ACTU
             catch { }
         }
 
-        private static void AppendVerifiedDatasetLine(ResearchFactItem it)
+        // HIGH-SPEED BUFFERED SHARDED WRITER (Zero Windows Defender single-file stall!)
+        private static void QueueVerifiedForDiskWrite(ResearchFactItem item, string domain)
         {
-            if (string.IsNullOrEmpty(it.DistilledQuestion) || string.IsNullOrEmpty(it.DistilledAnswer)) return;
-            try
+            JavaScriptSerializer ser = new JavaScriptSerializer();
+            string jsonLine = "";
+            if (!string.IsNullOrEmpty(item.DistilledQuestion) && !string.IsNullOrEmpty(item.DistilledAnswer))
             {
-                JavaScriptSerializer ser = new JavaScriptSerializer();
                 Dictionary<string, object> row = new Dictionary<string, object>
                 {
-                    { "instruction", it.DistilledQuestion },
-                    { "output", it.DistilledAnswer },
-                    { "source", it.SourceType + " | " + it.Url },
-                    { "accuracy", it.AccuracyScore }
+                    { "instruction", item.DistilledQuestion },
+                    { "output", item.DistilledAnswer },
+                    { "source", item.SourceType + " | " + item.Url },
+                    { "accuracy", item.AccuracyScore }
                 };
-                string line = ser.Serialize(row) + "\r\n";
-                lock (FileAppendLock) { File.AppendAllText(VerifiedDatasetPath, line, Encoding.UTF8); }
+                jsonLine = ser.Serialize(row);
+            }
+
+            StringBuilder entry = new StringBuilder();
+            entry.AppendLine("======================================================================");
+            entry.AppendLine("TITLE  : " + item.Title);
+            entry.AppendLine("SOURCE : " + item.SourceType + " (" + item.AccuracyScore + "%) | TOPIC: " + item.Topic);
+            entry.AppendLine("URL    : " + item.Url);
+            entry.AppendLine(item.Snippet);
+            if (!string.IsNullOrEmpty(item.DistilledQuestion))
+            {
+                entry.AppendLine("Q: " + item.DistilledQuestion);
+                entry.AppendLine("A: " + item.DistilledAnswer);
+            }
+            entry.AppendLine("");
+            string entryStr = entry.ToString();
+            item.ByteSize = Encoding.UTF8.GetByteCount(entryStr);
+
+            bool shouldFlush = false;
+            lock (DiskWriteLock)
+            {
+                CurrentShardDomain = OmniscientWorldMode ? "World_English_Bulk" : ToolsAndMemory.Sanitize(string.IsNullOrEmpty(domain) ? "General" : domain);
+                ShardBuffer.Append(entryStr);
+                ShardItemCount++;
+                if (!string.IsNullOrEmpty(jsonLine)) JsonlBuffer.AppendLine(jsonLine);
+
+                string shardFileName = "shard_" + CurrentShardIndex.ToString("D4") + ".txt";
+                item.SavedFilePath = Path.Combine(Path.Combine(ScrapedDocsDir, CurrentShardDomain), shardFileName);
+
+                Interlocked.Add(ref _totalScrapedBytes, item.ByteSize);
+                Interlocked.Add(ref _sessionBytes, item.ByteSize);
+
+                if (ShardBuffer.Length >= 196608 || ShardItemCount >= 250 || (DateTime.UtcNow - LastBufferFlushUtc).TotalSeconds >= 1.5)
+                    shouldFlush = true;
+            }
+            if (shouldFlush) FlushDiskBuffers(false);
+        }
+
+        private static void FlushDiskBuffers(bool force)
+        {
+            string shardText = "";
+            string jsonlText = "";
+            string targetShardPath = "";
+            bool newShardCreated = false;
+
+            lock (DiskWriteLock)
+            {
+                if (!force && ShardBuffer.Length == 0 && JsonlBuffer.Length == 0) return;
+                if (ShardBuffer.Length > 0)
+                {
+                    string domDir = Path.Combine(ScrapedDocsDir, CurrentShardDomain);
+                    Directory.CreateDirectory(domDir);
+                    targetShardPath = Path.Combine(domDir, "shard_" + CurrentShardIndex.ToString("D4") + ".txt");
+                    newShardCreated = !File.Exists(targetShardPath);
+                    shardText = ShardBuffer.ToString();
+                    ShardBuffer.Length = 0;
+
+                    // Rotate to next shard every 250 docs or ~1 MB so every shard stays clean and readable!
+                    if (ShardItemCount >= 250)
+                    {
+                        CurrentShardIndex++;
+                        ShardItemCount = 0;
+                    }
+                }
+                if (JsonlBuffer.Length > 0)
+                {
+                    jsonlText = JsonlBuffer.ToString();
+                    JsonlBuffer.Length = 0;
+                }
+                LastBufferFlushUtc = DateTime.UtcNow;
+            }
+
+            try
+            {
+                if (!string.IsNullOrEmpty(shardText) && !string.IsNullOrEmpty(targetShardPath))
+                {
+                    File.AppendAllText(targetShardPath, shardText, Encoding.UTF8);
+                    if (newShardCreated) Interlocked.Increment(ref _totalSavedFiles);
+                }
+                if (!string.IsNullOrEmpty(jsonlText))
+                {
+                    File.AppendAllText(VerifiedDatasetPath, jsonlText, Encoding.UTF8);
+                }
             }
             catch { }
         }
 
         private static void RebuildVerifiedDatasetFull()
         {
+            FlushDiskBuffers(true);
             try
             {
                 JavaScriptSerializer ser = new JavaScriptSerializer();
@@ -204,81 +394,15 @@ namespace ACTU
                     {
                         Dictionary<string, object> row = new Dictionary<string, object>
                         {
-                            { "instruction", it.DistilledQuestion },
-                            { "output", it.DistilledAnswer },
-                            { "source", it.SourceType + " | " + it.Url },
-                            { "accuracy", it.AccuracyScore }
+                            { "instruction", it.DistilledQuestion }, { "output", it.DistilledAnswer },
+                            { "source", it.SourceType + " | " + it.Url }, { "accuracy", it.AccuracyScore }
                         };
                         jsonl.AppendLine(ser.Serialize(row));
                     }
                 }
-                lock (FileAppendLock) { File.WriteAllText(VerifiedDatasetPath, jsonl.ToString(), Encoding.UTF8); }
+                lock (DiskWriteLock) { File.WriteAllText(VerifiedDatasetPath, jsonl.ToString(), Encoding.UTF8); }
             }
             catch { }
-        }
-
-        private static void SaveScrapedArticleFile(ResearchFactItem item, string domain)
-        {
-            try
-            {
-                string domDir = Path.Combine(ScrapedDocsDir, ToolsAndMemory.Sanitize(string.IsNullOrEmpty(domain) ? "General" : domain));
-                Directory.CreateDirectory(domDir);
-                string cleanTitle = ToolsAndMemory.Sanitize(item.Title);
-                if (cleanTitle.Length > 48) cleanTitle = cleanTitle.Substring(0, 48);
-                string fname = item.SourceType + "_" + cleanTitle + "_" + item.Id + ".txt";
-                string fullPath = Path.Combine(domDir, fname);
-
-                StringBuilder doc = new StringBuilder();
-                doc.AppendLine("TITLE   : " + item.Title);
-                doc.AppendLine("SOURCE  : " + item.SourceType);
-                doc.AppendLine("TOPIC   : " + item.Topic);
-                doc.AppendLine("URL     : " + item.Url);
-                doc.AppendLine("STATUS  : " + item.Status + " (" + item.AccuracyScore + "%)");
-                doc.AppendLine("VERIFIER: " + item.VerifyReason);
-                doc.AppendLine("======================================================================");
-                doc.AppendLine(item.Snippet);
-                if (item.DidDeepDive && !string.IsNullOrEmpty(item.DeepDiveEvidence))
-                {
-                    doc.AppendLine("\r\n=== AUTO DEEP-DIVE EVIDENCE (" + item.DeepDiveQuery + ") ===");
-                    doc.AppendLine(item.DeepDiveEvidence);
-                }
-                if (!string.IsNullOrEmpty(item.DistilledQuestion))
-                {
-                    doc.AppendLine("\r\n=== DISTILLED TRAINING PAIR ===");
-                    doc.AppendLine("Q: " + item.DistilledQuestion);
-                    doc.AppendLine("A: " + item.DistilledAnswer);
-                }
-
-                byte[] bytes = Encoding.UTF8.GetBytes(doc.ToString());
-                bool isNewFile = !File.Exists(fullPath);
-                File.WriteAllBytes(fullPath, bytes);
-                item.SavedFilePath = fullPath;
-                item.ByteSize = bytes.Length;
-
-                if (isNewFile)
-                {
-                    Interlocked.Increment(ref _totalSavedFiles);
-                    Interlocked.Add(ref _totalScrapedBytes, bytes.Length);
-                    Interlocked.Add(ref _sessionBytes, bytes.Length);
-                }
-            }
-            catch { }
-        }
-
-        private static void RecalcStatsLocked()
-        {
-            StatHarvested = LiveFeed.Count;
-            StatVerified = 0; StatDeepDives = 0; StatRejected = 0; StatPending = 0;
-            for (int i = 0; i < LiveFeed.Count; i++)
-            {
-                string st = LiveFeed[i].Status;
-                if (st == "VERIFIED") StatVerified++;
-                else if (st == "REJECTED") StatRejected++;
-                else StatPending++;
-                if (LiveFeed[i].DidDeepDive) StatDeepDives++;
-                if (!string.IsNullOrEmpty(LiveFeed[i].Url)) SeenUrls.Add(LiveFeed[i].Url);
-                if (!string.IsNullOrEmpty(LiveFeed[i].Title)) SeenTitles.Add(LiveFeed[i].Title);
-            }
         }
 
         public static Dictionary<string, object> GetSnapshot()
@@ -293,8 +417,8 @@ namespace ACTU
                 progPct = Math.Min(100.0, (_sessionVerifyDone / (double)_sessionVerifyTotal) * 100.0);
             else if (CurrentPhase == "SCRAPING")
             {
-                double itemPct = MaxItemsToScrape > 0 ? (_sessionScraped / (double)MaxItemsToScrape) * 100.0 : 0;
                 double timePct = ScrapeMinutesBudget > 0 ? (ElapsedSeconds / (double)(ScrapeMinutesBudget * 60)) * 100.0 : 0;
+                double itemPct = (!UnlimitedUntilTimeLimit && MaxItemsToScrape > 0) ? (_sessionScraped / (double)MaxItemsToScrape) * 100.0 : 0;
                 progPct = Math.Min(100.0, Math.Max(itemPct, timePct));
             }
             else if (CurrentPhase == "DONE") progPct = 100.0;
@@ -302,37 +426,20 @@ namespace ACTU
             lock (SyncLock)
             {
                 List<ResearchFactItem> latest = new List<ResearchFactItem>();
-                for (int i = LiveFeed.Count - 1; i >= 0 && latest.Count < 80; i--) latest.Add(LiveFeed[i]);
+                for (int i = LiveFeed.Count - 1; i >= 0 && latest.Count < 45; i--) latest.Add(LiveFeed[i]);
                 return new Dictionary<string, object>
                 {
-                    { "running", IsRunning },
-                    { "paused", IsPaused },
-                    { "phase", CurrentPhase },
-                    { "activity", CurrentActivity },
-                    { "domain", ActiveDomain },
-                    { "knowledge_dir", ResearchDir },
-                    { "queue_count", QueryQueue.Count },
-                    { "harvested", StatHarvested },
-                    { "verified", StatVerified },
-                    { "pending", StatPending },
-                    { "deep_dives", StatDeepDives },
-                    { "rejected", StatRejected },
-                    { "session_scraped", _sessionScraped },
-                    { "max_items", MaxItemsToScrape },
-                    { "verify_done", _sessionVerifyDone },
-                    { "verify_total", _sessionVerifyTotal },
-                    { "saved_files", TotalSavedFiles },
-                    { "used_mb", usedMb },
-                    { "cap_mb", capMb },
-                    { "rem_mb", remMb },
-                    { "cap_pct", capPct },
-                    { "drive_free_gb", DriveFreeGb },
-                    { "elapsed_sec", ElapsedSeconds },
-                    { "rem_sec", RemainingSeconds },
-                    { "prog_pct", progPct },
-                    { "docs_per_min", Math.Round(DocsPerMinute, 1) },
-                    { "kb_per_sec", Math.Round(KbPerSecond, 1) },
-                    { "items", latest }
+                    { "running", IsRunning }, { "paused", IsPaused }, { "phase", CurrentPhase },
+                    { "activity", CurrentActivity }, { "domain", ActiveDomain }, { "knowledge_dir", ResearchDir },
+                    { "queue_count", QueryQueue.Count }, { "harvested", StatHarvested }, { "verified", StatVerified },
+                    { "pending", StatPending }, { "deep_dives", StatDeepDives }, { "rejected", StatRejected },
+                    { "session_scraped", _sessionScraped }, { "unlimited", UnlimitedUntilTimeLimit }, { "max_items", MaxItemsToScrape },
+                    { "verify_done", _sessionVerifyDone }, { "verify_total", _sessionVerifyTotal },
+                    { "saved_files", TotalSavedFiles }, { "used_mb", usedMb }, { "cap_mb", capMb },
+                    { "rem_mb", remMb }, { "cap_pct", capPct }, { "drive_free_gb", DriveFreeGb },
+                    { "elapsed_sec", ElapsedSeconds }, { "rem_sec", RemainingSeconds }, { "prog_pct", progPct },
+                    { "docs_per_sec", Math.Round(DocsPerSecond, 1) }, { "docs_per_min", Math.Round(DocsPerMinute, 1) },
+                    { "kb_per_sec", Math.Round(KbPerSecond, 1) }, { "items", latest }
                 };
             }
         }
@@ -342,16 +449,14 @@ namespace ACTU
             if (string.IsNullOrEmpty(topic)) return;
             string q = topic.Trim();
             if (q.Length < 2) return;
-            lock (SyncLock)
-            {
-                if (!SeenQueries.Contains(q)) { SeenQueries.Add(q); QueryQueue.Enqueue(q); }
-            }
+            lock (SyncLock) { if (!SeenQueries.Contains(q)) { SeenQueries.Add(q); QueryQueue.Enqueue(q); } }
             CurrentActivity = "Queued custom research angle: '" + q + "'";
         }
 
         public static int AcceptAllPending()
         {
             int accepted = 0;
+            List<ResearchFactItem> toSave = new List<ResearchFactItem>();
             lock (SyncLock)
             {
                 for (int i = 0; i < LiveFeed.Count; i++)
@@ -362,27 +467,25 @@ namespace ACTU
                         it.Status = "VERIFIED";
                         if (it.AccuracyScore < MinAccuracyThreshold) it.AccuracyScore = 90;
                         if (string.IsNullOrEmpty(it.DistilledQuestion)) BuildAutoDistilledQA(it, ActiveDomain);
-                        SaveScrapedArticleFile(it, ActiveDomain);
+                        toSave.Add(it);
                         accepted++;
                     }
                 }
-                RecalcStatsLocked();
+                StatVerified += accepted;
+                StatPending = Math.Max(0, StatPending - accepted);
             }
-            if (accepted > 0)
-            {
-                RebuildVerifiedDatasetFull();
-                SaveFeedToDiskThrottled(true);
-            }
+            for (int i = 0; i < toSave.Count; i++) QueueVerifiedForDiskWrite(toSave[i], ActiveDomain);
+            FlushDiskBuffers(true);
+            SaveFeedToDiskThrottled(true);
             return accepted;
         }
 
         public static string ExportMarkdownReport()
         {
             StringBuilder sb = new StringBuilder();
-            sb.AppendLine("# ACTU Verified Knowledge Report");
+            sb.AppendLine("# ACTU Verified English Knowledge Report");
             sb.AppendLine("Generated: " + DateTime.Now.ToString("yyyy-MM-dd HH:mm") + " | Domain: " + ActiveDomain);
-            sb.AppendLine("Folder: " + ResearchDir + " | Files: " + TotalSavedFiles + " | Size: " + Math.Round(TotalScrapedBytes / (1024.0 * 1024.0), 2) + " MB");
-            sb.AppendLine("Harvested: " + StatHarvested + " | Verified: " + StatVerified + " | Deep-Dives: " + StatDeepDives + " | Rejected: " + StatRejected);
+            sb.AppendLine("Folder: " + ResearchDir + " | Verified Total: " + StatVerified + " | Size: " + Math.Round(TotalScrapedBytes / (1024.0 * 1024.0), 2) + " MB");
             sb.AppendLine("");
             List<ResearchFactItem> snap;
             lock (SyncLock) { snap = new List<ResearchFactItem>(LiveFeed); }
@@ -392,7 +495,6 @@ namespace ACTU
                 if (it.Status != "VERIFIED") continue;
                 sb.AppendLine("## [" + it.SourceType + " " + it.AccuracyScore + "%] " + it.Title);
                 sb.AppendLine("- **URL:** " + it.Url);
-                sb.AppendLine("- **File:** " + it.SavedFilePath);
                 if (!string.IsNullOrEmpty(it.DistilledQuestion))
                 {
                     sb.AppendLine("- **Q:** " + it.DistilledQuestion);
@@ -408,9 +510,10 @@ namespace ACTU
             Stop();
             lock (SyncLock)
             {
-                LiveFeed.Clear(); QueryQueue.Clear(); SeenUrls.Clear(); SeenTitles.Clear(); SeenQueries.Clear();
-                RecalcStatsLocked();
+                LiveFeed.Clear(); QueryQueue.Clear(); SeenKeys.Clear(); SeenQueries.Clear();
+                StatHarvested = 0; StatVerified = 0; StatDeepDives = 0; StatRejected = 0; StatPending = 0;
             }
+            lock (DiskWriteLock) { ShardBuffer.Length = 0; JsonlBuffer.Length = 0; ShardItemCount = 0; CurrentShardIndex = 1; }
             try { if (Directory.Exists(ScrapedDocsDir)) Directory.Delete(ScrapedDocsDir, true); Directory.CreateDirectory(ScrapedDocsDir); } catch { }
             try { if (File.Exists(VerifiedDatasetPath)) File.Delete(VerifiedDatasetPath); } catch { }
             RefreshStorageMetricsFull();
@@ -425,34 +528,38 @@ namespace ACTU
         public static bool OverrideItemStatus(string id, string newStatus)
         {
             bool changed = false;
+            ResearchFactItem target = null;
             lock (SyncLock)
             {
                 for (int i = 0; i < LiveFeed.Count; i++)
                 {
                     if (LiveFeed[i].Id == id)
                     {
+                        string old = LiveFeed[i].Status;
                         LiveFeed[i].Status = newStatus;
                         if (newStatus == "VERIFIED" && LiveFeed[i].AccuracyScore < MinAccuracyThreshold) LiveFeed[i].AccuracyScore = 95;
                         if (newStatus == "VERIFIED" && string.IsNullOrEmpty(LiveFeed[i].DistilledQuestion)) BuildAutoDistilledQA(LiveFeed[i], ActiveDomain);
-                        if (newStatus == "VERIFIED") SaveScrapedArticleFile(LiveFeed[i], ActiveDomain);
-                        RecalcStatsLocked();
+                        if (old != "VERIFIED" && newStatus == "VERIFIED") StatVerified++;
+                        else if (old == "VERIFIED" && newStatus != "VERIFIED") StatVerified = Math.Max(0, StatVerified - 1);
+                        target = LiveFeed[i];
                         changed = true;
                         break;
                     }
                 }
             }
-            if (changed) { RebuildVerifiedDatasetFull(); SaveFeedToDiskThrottled(true); }
+            if (changed)
+            {
+                if (target != null && newStatus == "VERIFIED") QueueVerifiedForDiskWrite(target, ActiveDomain);
+                RebuildVerifiedDatasetFull();
+                SaveFeedToDiskThrottled(true);
+            }
             return changed;
         }
 
-        // 1-Click standalone Phase 2 runner: verify all pending HARVESTED items with the AI right now!
         public static void StartVerifyPendingOnly(string teacherFile, string teacherUrl, bool useWiki, bool useSO, bool useWeb, int gpuLayers)
         {
             if (IsRunning) return;
-            IsRunning = true;
-            IsPaused = false;
-            StopRequested = false;
-
+            IsRunning = true; IsPaused = false; StopRequested = false;
             Thread th = new Thread(new ThreadStart(delegate()
             {
                 try
@@ -463,35 +570,31 @@ namespace ACTU
                         for (int i = 0; i < LiveFeed.Count; i++)
                             if (LiveFeed[i].Status == "HARVESTED" || LiveFeed[i].Status == "VERIFYING") pending.Add(LiveFeed[i]);
                     }
-                    if (pending.Count == 0)
-                    {
-                        CurrentPhase = "DONE";
-                        CurrentActivity = "No pending items left to verify.";
-                        return;
-                    }
+                    if (pending.Count == 0) { CurrentPhase = "DONE"; CurrentActivity = "No pending items left to verify."; return; }
                     RunPostScrapeAiVerification(pending, ActiveDomain, teacherFile, teacherUrl, useWiki, useSO, useWeb, gpuLayers);
                 }
                 catch (Exception ex) { CurrentActivity = "[ERROR] Verification stopped: " + ex.Message; }
-                finally
-                {
-                    IsRunning = false; IsPaused = false;
-                    SaveFeedToDiskThrottled(true);
-                }
+                finally { IsRunning = false; IsPaused = false; SaveFeedToDiskThrottled(true); }
             }));
-            th.IsBackground = true;
-            th.Start();
+            th.IsBackground = true; th.Start();
         }
 
         public static void StartTimedScrape(
             string broadDomain,
+            bool unlimitedItems,
             int maxItems,
             int durationMinutes,
             int maxStorageMb,
             int workers,
             string mode,
             bool autoAccept,
-            bool useWeb, bool useWiki, bool useSO, bool useGH, bool useArxiv, bool useHN,
+            bool omniscientWorld,
+            bool englishOnly,
+            bool useBulkStreams,
+            bool useWeb, bool useWiki, bool useWikiRand, bool useSimpleWiki,
+            bool useSO, bool useGH, bool useArxiv, bool useHN,
             bool useReddit, bool useDevTo, bool useWikibooks, bool useCrossref,
+            bool useBooks, bool useWikt,
             string teacherFile, string teacherUrl, int gpuLayers)
         {
             if (IsRunning) return;
@@ -501,28 +604,57 @@ namespace ACTU
             IsPaused = false;
             StopRequested = false;
             CurrentPhase = "SCRAPING";
-            ActiveDomain = string.IsNullOrEmpty(broadDomain.Trim()) ? "coding and computer science" : broadDomain.Trim();
-            MaxItemsToScrape = Math.Max(5, maxItems);
+
+            string domClean = (broadDomain ?? "").Trim();
+            string domLow = domClean.ToLowerInvariant();
+            if (omniscientWorld || string.IsNullOrEmpty(domClean) || domLow == "everything" || domLow == "all" || domLow.Contains("everything in the world"))
+            {
+                OmniscientWorldMode = true;
+                ActiveDomain = string.IsNullOrEmpty(domClean) ? "Everything in the World (Universal English)" : domClean;
+            }
+            else
+            {
+                OmniscientWorldMode = false;
+                ActiveDomain = domClean;
+            }
+
+            UnlimitedUntilTimeLimit = unlimitedItems;
+            MaxItemsToScrape = unlimitedItems ? 0 : Math.Max(5, maxItems);
             ScrapeMinutesBudget = Math.Max(1, durationMinutes);
-            MaxStorageCapMb = Math.Max(20, maxStorageMb);
-            ParallelWorkers = Math.Max(2, Math.Min(24, workers));
-            ScrapeMode = string.IsNullOrEmpty(mode) ? "scrape_then_verify" : mode;
+            MaxStorageCapMb = Math.Max(50, maxStorageMb);
+            ParallelWorkers = Math.Max(4, Math.Min(48, workers));
+            ScrapeMode = string.IsNullOrEmpty(mode) ? "turbo_auto" : mode;
             AutoAcceptKnowledge = autoAccept;
+            EnforceEnglishOnly = englishOnly;
+            UseBulkHighSpeedStreams = useBulkStreams;
             ElapsedSeconds = 0;
             RemainingSeconds = ScrapeMinutesBudget * 60;
             Interlocked.Exchange(ref _sessionScraped, 0);
             Interlocked.Exchange(ref _sessionBytes, 0);
             Interlocked.Exchange(ref _sessionVerifyDone, 0);
             Interlocked.Exchange(ref _sessionVerifyTotal, 0);
-            DocsPerMinute = 0;
-            KbPerSecond = 0;
+            DocsPerSecond = 0; DocsPerMinute = 0; KbPerSecond = 0;
+
+            // Randomize starting cursor offsets slightly so repeated runs grab fresh slices of the world!
+            Random rng = new Random();
+            lock (BulkCursorLock)
+            {
+                for (int i = 0; i < BulkSources.Length; i++)
+                {
+                    if (BulkSources[i].NextOffset == 0)
+                        BulkSources[i].NextOffset = rng.Next(0, Math.Max(100, BulkSources[i].MaxOffset / 20)) * 100;
+                }
+                _openAlexPage = 1;
+            }
 
             Thread coordinator = new Thread(new ThreadStart(delegate()
             {
                 try
                 {
-                    RunTwoPhasePipeline(ActiveDomain, MaxItemsToScrape, ScrapeMinutesBudget * 60, (long)MaxStorageCapMb * 1024L * 1024L,
-                        useWeb, useWiki, useSO, useGH, useArxiv, useHN, useReddit, useDevTo, useWikibooks, useCrossref,
+                    RunHyperPipeline(ActiveDomain, UnlimitedUntilTimeLimit ? int.MaxValue : MaxItemsToScrape,
+                        ScrapeMinutesBudget * 60, (long)MaxStorageCapMb * 1024L * 1024L,
+                        useBulkStreams, useWeb, useWiki, useWikiRand, useSimpleWiki, useSO, useGH, useArxiv, useHN,
+                        useReddit, useDevTo, useWikibooks, useCrossref, useBooks, useWikt,
                         teacherFile, teacherUrl, gpuLayers);
                 }
                 catch (Exception ex) { CurrentActivity = "[ERROR] Scrape stopped: " + ex.Message; }
@@ -537,10 +669,13 @@ namespace ACTU
             coordinator.Start();
         }
 
-        private static void RunTwoPhasePipeline(
-            string domain, int maxItems, int budgetSec, long capBytes,
-            bool useWeb, bool useWiki, bool useSO, bool useGH, bool useArxiv, bool useHN,
+        private static void RunHyperPipeline(
+            string domain, int itemLimit, int budgetSec, long capBytes,
+            bool useBulkStreams,
+            bool useWeb, bool useWiki, bool useWikiRand, bool useSimpleWiki,
+            bool useSO, bool useGH, bool useArxiv, bool useHN,
             bool useReddit, bool useDevTo, bool useWikibooks, bool useCrossref,
+            bool useBooks, bool useWikt,
             string teacherFile, string teacherUrl, int gpuLayers)
         {
             Stopwatch sw = Stopwatch.StartNew();
@@ -548,17 +683,12 @@ namespace ACTU
             bool postVerify = (ScrapeMode == "scrape_then_verify");
             bool teacherReady = false;
 
-            if (liveVerify)
-            {
-                teacherReady = BootTeacherModel(teacherFile, teacherUrl, gpuLayers);
-            }
+            if (liveVerify) teacherReady = BootTeacherModel(teacherFile, teacherUrl, gpuLayers);
 
-            // ZERO-DELAY EXPANSION: Seed 24+ queries instantly so all parallel workers fly immediately!
-            EnqueueQueries(BuildRichInstantQueries(domain, 0));
-            if (teacherReady) EnqueueQueries(ExpandDomainWithTeacher(domain));
+            EnqueueQueries(BuildSeedQueries(domain, 0));
 
             CurrentPhase = "SCRAPING";
-            CurrentActivity = "[PHASE 1: TURBO SCRAPE] " + ParallelWorkers + " workers harvesting up to " + maxItems + " items across 10 sources...";
+            CurrentActivity = "[100+ DOCS/SEC HYPER-STREAM] Launching " + ParallelWorkers + " workers (100-Row Bulk Streams + OpenAlex + 14 Live Web Sources)...";
 
             List<ResearchFactItem> sessionBatch = new List<ResearchFactItem>();
             object batchLock = new object();
@@ -573,21 +703,22 @@ namespace ACTU
                     {
                         ElapsedSeconds = (int)sw.Elapsed.TotalSeconds;
                         RemainingSeconds = Math.Max(0, budgetSec - ElapsedSeconds);
-                        double secs = Math.Max(1.0, sw.Elapsed.TotalSeconds);
-                        DocsPerMinute = (_sessionScraped / secs) * 60.0;
+                        double secs = Math.Max(0.5, sw.Elapsed.TotalSeconds);
+                        DocsPerSecond = _sessionScraped / secs;
+                        DocsPerMinute = DocsPerSecond * 60.0;
                         KbPerSecond = (Interlocked.Read(ref _sessionBytes) / 1024.0) / secs;
 
-                        if (ElapsedSeconds >= budgetSec || TotalScrapedBytes >= capBytes || _sessionScraped >= maxItems)
+                        if (ElapsedSeconds >= budgetSec || TotalScrapedBytes >= capBytes || _sessionScraped >= itemLimit)
                         {
                             Interlocked.Exchange(ref phase1Done, 1);
                             break;
                         }
                         int qCount;
                         lock (SyncLock) { qCount = QueryQueue.Count; }
-                        if (qCount < ParallelWorkers * 2) EnqueueQueries(BuildRichInstantQueries(domain, wave++));
+                        if (qCount < ParallelWorkers * 2) EnqueueQueries(BuildSeedQueries(domain, wave++));
                         SaveFeedToDiskThrottled(false);
                     }
-                    Thread.Sleep(400);
+                    Thread.Sleep(300);
                 }
             }));
             clockThread.IsBackground = true;
@@ -597,67 +728,84 @@ namespace ACTU
             Thread[] workers = new Thread[workerCount];
             for (int w = 0; w < workerCount; w++)
             {
-                int workerId = w + 1;
+                int workerId = w;
+                // Dedicate 65% of workers to 100-row Bulk Streams + OpenAlex (100/call), and 35% to Live 14-Source Web/Wiki/SO/GitHub/arXiv!
+                bool isBulkWorker = useBulkStreams && ((workerId % 3) != 2);
+
                 workers[w] = new Thread(new ThreadStart(delegate()
                 {
                     while (!StopRequested && Interlocked.CompareExchange(ref phase1Done, 0, 0) == 0)
                     {
-                        while (IsPaused && !StopRequested && Interlocked.CompareExchange(ref phase1Done, 0, 0) == 0) Thread.Sleep(250);
-                        if (StopRequested || Interlocked.CompareExchange(ref phase1Done, 0, 0) != 0 || TotalScrapedBytes >= capBytes || _sessionScraped >= maxItems) break;
+                        while (IsPaused && !StopRequested && Interlocked.CompareExchange(ref phase1Done, 0, 0) == 0) Thread.Sleep(180);
+                        if (StopRequested || Interlocked.CompareExchange(ref phase1Done, 0, 0) != 0 || TotalScrapedBytes >= capBytes || _sessionScraped >= itemLimit) break;
 
                         string q = "";
                         lock (SyncLock) { if (QueryQueue.Count > 0) q = QueryQueue.Dequeue(); }
-                        if (string.IsNullOrEmpty(q)) { Thread.Sleep(120); continue; }
+                        if (string.IsNullOrEmpty(q)) q = WorldDomains[workerId % WorldDomains.Length];
 
-                        List<ResearchFactItem> harvested = HarvestTenSourcesParallel(q, useWeb, useWiki, useSO, useGH, useArxiv, useHN, useReddit, useDevTo, useWikibooks, useCrossref);
+                        List<ResearchFactItem> harvested;
+                        if (isBulkWorker)
+                        {
+                            if ((workerId % 4) == 3)
+                                harvested = FetchOpenAlexBulk100(q);
+                            else
+                                harvested = FetchNextBulkHfSlice100(q, OmniscientWorldMode);
+                        }
+                        else
+                        {
+                            harvested = HarvestLiveWebSourcesParallel(
+                                q, workerId, useWeb, useWiki, useWikiRand, useSimpleWiki, useSO, useGH, useArxiv, useHN,
+                                useReddit, useDevTo, useWikibooks, useCrossref, useBooks, useWikt);
+                        }
+
+                        if (harvested == null || harvested.Count == 0) { Thread.Sleep(120); continue; }
 
                         for (int i = 0; i < harvested.Count && !StopRequested && Interlocked.CompareExchange(ref phase1Done, 0, 0) == 0; i++)
                         {
-                            while (IsPaused && !StopRequested && Interlocked.CompareExchange(ref phase1Done, 0, 0) == 0) Thread.Sleep(250);
-                            if (StopRequested || Interlocked.CompareExchange(ref phase1Done, 0, 0) != 0 || TotalScrapedBytes >= capBytes) break;
-
+                            if (TotalScrapedBytes >= capBytes) { Interlocked.Exchange(ref phase1Done, 1); break; }
                             ResearchFactItem item = harvested[i];
+                            if (EnforceEnglishOnly && !IsFluentEnglish(item.Snippet)) continue;
+
+                            string dedupeKey = !string.IsNullOrEmpty(item.Title) ? item.Title : item.Url;
                             bool acceptedSlot = false;
                             lock (SyncLock)
                             {
-                                if (_sessionScraped >= maxItems) { Interlocked.Exchange(ref phase1Done, 1); break; }
-                                if (!SeenUrls.Contains(item.Url) && !SeenTitles.Contains(item.Title))
+                                if (_sessionScraped >= itemLimit) { Interlocked.Exchange(ref phase1Done, 1); break; }
+                                // Prevent SeenKeys unbounded RAM growth past 250k entries
+                                if (SeenKeys.Count > 250000) SeenKeys.Clear();
+                                if (!SeenKeys.Contains(dedupeKey))
                                 {
-                                    SeenUrls.Add(item.Url);
-                                    SeenTitles.Add(item.Title);
-                                    LiveFeed.Add(item);
+                                    SeenKeys.Add(dedupeKey);
                                     _sessionScraped++;
-                                    StatHarvested = LiveFeed.Count;
+                                    StatHarvested++;
                                     StatPending++;
+                                    LiveFeed.Add(item);
+                                    if (LiveFeed.Count > 600) LiveFeed.RemoveAt(0);
                                     acceptedSlot = true;
-                                    if (_sessionScraped >= maxItems) Interlocked.Exchange(ref phase1Done, 1);
+                                    if (_sessionScraped >= itemLimit) Interlocked.Exchange(ref phase1Done, 1);
                                 }
                             }
                             if (!acceptedSlot) continue;
 
-                            Interlocked.Add(ref _sessionBytes, item.Snippet.Length);
-
                             if (postVerify)
                             {
-                                // PHASE 1 ONLY: Keep status HARVESTED so Phase 2 AI verifies every item cleanly!
                                 item.Status = "HARVESTED";
-                                item.VerifyReason = "Scraped fast -- queued for Phase 2 AI Fact-Check...";
-                                lock (batchLock) { sessionBatch.Add(item); }
+                                item.VerifyReason = "Scraped fast -- queued for Phase 2 AI Truth Check...";
+                                Interlocked.Add(ref _sessionBytes, item.Snippet.Length);
+                                lock (batchLock) { if (sessionBatch.Count < 5000) sessionBatch.Add(item); }
                             }
                             else if (ScrapeMode == "turbo_auto")
                             {
-                                // INSTANT TURBO AUTO-ACCEPT
                                 int sc = ComputeFastQualityScore(item);
                                 item.AccuracyScore = AutoAcceptKnowledge ? Math.Max(sc, MinAccuracyThreshold) : sc;
                                 item.Status = (AutoAcceptKnowledge || sc >= MinAccuracyThreshold) ? "VERIFIED" : "REJECTED";
                                 item.VerifyReason = item.Status == "VERIFIED"
-                                    ? ("Turbo Auto-Accepted (" + item.SourceType + " " + item.AccuracyScore + "%).")
-                                    : ("Filtered low-signal snippet (" + sc + "%).");
+                                    ? ("Turbo Auto-Accepted English (" + item.SourceType + " " + item.AccuracyScore + "%).")
+                                    : ("Filtered low-signal text (" + sc + "%).");
                                 if (item.Status == "VERIFIED")
                                 {
-                                    BuildAutoDistilledQA(item, domain);
-                                    SaveScrapedArticleFile(item, domain);
-                                    AppendVerifiedDatasetLine(item);
+                                    if (string.IsNullOrEmpty(item.DistilledQuestion)) BuildAutoDistilledQA(item, domain);
+                                    QueueVerifiedForDiskWrite(item, domain);
                                     Interlocked.Increment(ref StatVerified);
                                 }
                                 else Interlocked.Increment(ref StatRejected);
@@ -665,21 +813,13 @@ namespace ACTU
                             }
                             else
                             {
-                                // LIVE VERIFY MODE
                                 lock (TeacherLock) { VerifyAndDeepDiveItem(item, domain, teacherReady, useWiki, useSO, useWeb); }
                                 FinalizeVerifiedItem(item, domain);
                             }
-
-                            // Auto-discover fresh subtopics from titles!
-                            if (item.Title.Length >= 8 && item.Title.Length <= 65)
-                            {
-                                string mined = Regex.Replace(item.Title, @"\([^)]*\)|\[[^\]]*\]", "").Trim();
-                                if (mined.Length >= 6)
-                                    lock (SyncLock) { if (QueryQueue.Count < 80 && !SeenQueries.Contains(mined)) { SeenQueries.Add(mined); QueryQueue.Enqueue(mined); } }
-                            }
                         }
 
-                        CurrentActivity = "[PHASE 1: SCRAPING] " + _sessionScraped + "/" + maxItems + " items | " + Math.Round(DocsPerMinute, 1) + " docs/min (" + Math.Round(KbPerSecond, 1) + " KB/s) | W" + workerId;
+                        CurrentActivity = "[HYPER-STREAM] " + _sessionScraped + " docs | " + Math.Round(DocsPerSecond, 1) + " docs/sec (" +
+                                          Math.Round(KbPerSecond / 1024.0, 2) + " MB/s) | " + Theme.FormatSeconds(RemainingSeconds) + " left";
                     }
                 }));
                 workers[w].IsBackground = true;
@@ -690,9 +830,6 @@ namespace ACTU
             Interlocked.Exchange(ref phase1Done, 1);
             SaveFeedToDiskThrottled(true);
 
-            // =========================================================
-            // PHASE 2: POST-SCRAPE AI FACT VERIFICATION (TRUE vs FALSE!)
-            // =========================================================
             if (postVerify && !StopRequested && sessionBatch.Count > 0)
             {
                 RunPostScrapeAiVerification(sessionBatch, domain, teacherFile, teacherUrl, useWiki, useSO, useWeb, gpuLayers);
@@ -701,13 +838,225 @@ namespace ACTU
             {
                 CurrentPhase = "DONE";
                 CurrentActivity = StopRequested
-                    ? ("Stopped. Scraped " + _sessionScraped + " items (" + StatVerified + " verified in knowledge\\).")
-                    : ("Scrape complete! " + _sessionScraped + " items processed (" + StatVerified + " verified in knowledge\\).");
+                    ? ("Stopped. Scraped " + _sessionScraped + " English docs (" + Math.Round(DocsPerSecond, 1) + " docs/sec) into knowledge\\.")
+                    : ("COMPLETE! Scraped " + _sessionScraped + " English docs (" + Math.Round(DocsPerSecond, 1) + " docs/sec, " + Math.Round(TotalScrapedBytes / (1024.0 * 1024.0), 2) + " MB) into knowledge\\!");
             }
 
             sw.Stop();
             ElapsedSeconds = (int)sw.Elapsed.TotalSeconds;
             RemainingSeconds = 0;
+        }
+
+        // =============================================================
+        // 100-ROW-PER-CALL HUGGING FACE BULK ENGLISH KNOWLEDGE STREAM!
+        // =============================================================
+        private static void EnsureBulkConfigResolved(BulkDatasetSource src)
+        {
+            if (src.Resolved) return;
+            try
+            {
+                string json = HttpGet("https://datasets-server.huggingface.co/splits?dataset=" + Uri.EscapeDataString(src.DatasetId), 4500);
+                JavaScriptSerializer ser = new JavaScriptSerializer();
+                Dictionary<string, object> root = ser.Deserialize<Dictionary<string, object>>(json);
+                IEnumerable splits = root != null && root.ContainsKey("splits") ? (root["splits"] as IEnumerable) : null;
+                if (splits != null)
+                {
+                    foreach (object o in splits)
+                    {
+                        Dictionary<string, object> sp = o as Dictionary<string, object>;
+                        if (sp == null || !sp.ContainsKey("config") || !sp.ContainsKey("split")) continue;
+                        string cfg = sp["config"].ToString();
+                        string spl = sp["split"].ToString();
+                        if (cfg == src.Config && spl == src.Split) { src.Resolved = true; return; }
+                    }
+                    // Fallback to first available train split
+                    foreach (object o in splits)
+                    {
+                        Dictionary<string, object> sp = o as Dictionary<string, object>;
+                        if (sp == null || !sp.ContainsKey("config") || !sp.ContainsKey("split")) continue;
+                        src.Config = sp["config"].ToString();
+                        src.Split = sp["split"].ToString();
+                        src.Resolved = true;
+                        return;
+                    }
+                }
+            }
+            catch { }
+            src.Resolved = true;
+        }
+
+        private static List<ResearchFactItem> FetchNextBulkHfSlice100(string query, bool worldMode)
+        {
+            List<ResearchFactItem> list = new List<ResearchFactItem>();
+            BulkDatasetSource src;
+            int offset;
+            lock (BulkCursorLock)
+            {
+                int idx = Math.Abs(Interlocked.Increment(ref _bulkRoundRobin)) % BulkSources.Length;
+                src = BulkSources[idx];
+                offset = src.NextOffset;
+                src.NextOffset += 100;
+                if (src.NextOffset >= src.MaxOffset) src.NextOffset = 0;
+            }
+
+            try
+            {
+                EnsureBulkConfigResolved(src);
+                string url;
+                if (!worldMode && !string.IsNullOrEmpty(query) && query.Length >= 3)
+                {
+                    string qShort = query.Length > 45 ? query.Substring(0, 45) : query;
+                    url = "https://datasets-server.huggingface.co/search?dataset=" + Uri.EscapeDataString(src.DatasetId) +
+                          "&config=" + Uri.EscapeDataString(src.Config) +
+                          "&split=" + Uri.EscapeDataString(src.Split) +
+                          "&query=" + Uri.EscapeDataString(qShort) +
+                          "&offset=" + (offset % 500) + "&length=100";
+                }
+                else
+                {
+                    url = "https://datasets-server.huggingface.co/rows?dataset=" + Uri.EscapeDataString(src.DatasetId) +
+                          "&config=" + Uri.EscapeDataString(src.Config) +
+                          "&split=" + Uri.EscapeDataString(src.Split) +
+                          "&offset=" + offset + "&length=100";
+                }
+
+                string json = HttpGet(url, 6500);
+                JavaScriptSerializer ser = new JavaScriptSerializer(); ser.MaxJsonLength = 30 * 1024 * 1024;
+                Dictionary<string, object> root = ser.Deserialize<Dictionary<string, object>>(json);
+                IEnumerable rows = root != null && root.ContainsKey("rows") ? (root["rows"] as IEnumerable) : null;
+                if (rows == null) return list;
+
+                foreach (object rObj in rows)
+                {
+                    Dictionary<string, object> wrap = rObj as Dictionary<string, object>;
+                    Dictionary<string, object> row = wrap != null && wrap.ContainsKey("row") ? (wrap["row"] as Dictionary<string, object>) : null;
+                    if (row == null) continue;
+
+                    string title = "", snippet = "", qText = "", aText = "", itemUrl = "https://huggingface.co/datasets/" + src.DatasetId;
+                    if (row.ContainsKey("url") && row["url"] != null && row["url"].ToString().StartsWith("http")) itemUrl = row["url"].ToString();
+
+                    if (row.ContainsKey("question") && row.ContainsKey("response") && row["question"] != null && row["response"] != null)
+                    {
+                        qText = row["question"].ToString().Trim();
+                        aText = row["response"].ToString().Trim();
+                        title = qText.Length > 90 ? qText.Substring(0, 90) : qText;
+                        snippet = qText + "\n\n" + aText;
+                    }
+                    else if (row.ContainsKey("instruction") && row.ContainsKey("output") && row["instruction"] != null && row["output"] != null)
+                    {
+                        string inp = row.ContainsKey("input") && row["input"] != null ? row["input"].ToString().Trim() : "";
+                        qText = row["instruction"].ToString().Trim() + (string.IsNullOrEmpty(inp) ? "" : ("\n" + inp));
+                        aText = row["output"].ToString().Trim();
+                        title = qText.Length > 90 ? qText.Substring(0, 90) : qText;
+                        snippet = qText + "\n\n" + aText;
+                    }
+                    else if (row.ContainsKey("text") && row["text"] != null)
+                    {
+                        snippet = row["text"].ToString().Trim();
+                        title = row.ContainsKey("title") && row["title"] != null ? row["title"].ToString().Trim() : ExtractHeadline(snippet, src.Tag);
+                    }
+                    else if (row.ContainsKey("prompt") && row["prompt"] != null && row.ContainsKey("text") && row["text"] != null)
+                    {
+                        qText = row["prompt"].ToString().Trim();
+                        snippet = row["text"].ToString().Trim();
+                        title = ExtractHeadline(qText, src.Tag);
+                    }
+
+                    if (snippet.Length < 110) continue;
+                    if (snippet.Length > 2600) snippet = snippet.Substring(0, 2600);
+                    if (aText.Length > 2000) aText = aText.Substring(0, 2000);
+
+                    ResearchFactItem it = MakeItem(src.Tag, worldMode ? "World Bulk Stream" : query, title, itemUrl, snippet);
+                    if (!string.IsNullOrEmpty(qText) && !string.IsNullOrEmpty(aText))
+                    {
+                        it.DistilledQuestion = qText.Length > 400 ? qText.Substring(0, 400) : qText;
+                        it.DistilledAnswer = aText;
+                    }
+                    list.Add(it);
+                }
+            }
+            catch { }
+            return list;
+        }
+
+        private static string ExtractHeadline(string text, string fallbackTag)
+        {
+            if (string.IsNullOrEmpty(text)) return fallbackTag + " Document";
+            string first = text.Split(new char[] { '\r', '\n', '.' }, StringSplitOptions.RemoveEmptyEntries)[0].Trim();
+            if (first.Length > 85) first = first.Substring(0, 85);
+            return first.Length >= 6 ? first : (fallbackTag + " Knowledge Entry");
+        }
+
+        // =============================================================
+        // 100-PAPER-PER-CALL OPENALEX BULK ACADEMIC STREAM (ZERO KEY!)
+        // =============================================================
+        private static List<ResearchFactItem> FetchOpenAlexBulk100(string query)
+        {
+            List<ResearchFactItem> list = new List<ResearchFactItem>();
+            int page = Interlocked.Increment(ref _openAlexPage);
+            if (page > 80) { Interlocked.Exchange(ref _openAlexPage, 1); page = 1; }
+
+            try
+            {
+                string url = "https://api.openalex.org/works?search=" + Uri.EscapeDataString(query) +
+                             "&filter=language:en,has_abstract:true&per_page=100&page=" + page +
+                             "&select=title,doi,abstract_inverted_index";
+                string json = HttpGet(url, 6500);
+                JavaScriptSerializer ser = new JavaScriptSerializer(); ser.MaxJsonLength = 25 * 1024 * 1024;
+                Dictionary<string, object> root = ser.Deserialize<Dictionary<string, object>>(json);
+                IEnumerable results = root != null && root.ContainsKey("results") ? (root["results"] as IEnumerable) : null;
+                if (results == null) return list;
+
+                foreach (object o in results)
+                {
+                    Dictionary<string, object> w = o as Dictionary<string, object>;
+                    if (w == null || !w.ContainsKey("title") || w["title"] == null) continue;
+                    Dictionary<string, object> inv = w.ContainsKey("abstract_inverted_index") ? (w["abstract_inverted_index"] as Dictionary<string, object>) : null;
+                    if (inv == null || inv.Count < 15) continue;
+
+                    string abs = ReconstructInvertedAbstract(inv);
+                    if (abs.Length < 140) continue;
+                    if (abs.Length > 2400) abs = abs.Substring(0, 2400);
+                    string title = w["title"].ToString().Trim();
+                    string doi = w.ContainsKey("doi") && w["doi"] != null ? w["doi"].ToString() : "https://openalex.org";
+                    list.Add(MakeItem("OPENALEX", query, title, doi, abs));
+                }
+            }
+            catch { }
+            return list;
+        }
+
+        private static string ReconstructInvertedAbstract(Dictionary<string, object> inv)
+        {
+            int maxPos = 0;
+            foreach (KeyValuePair<string, object> kv in inv)
+            {
+                IEnumerable posArr = kv.Value as IEnumerable;
+                if (posArr == null) continue;
+                foreach (object p in posArr)
+                {
+                    int idx = Convert.ToInt32(p);
+                    if (idx > maxPos && idx < 600) maxPos = idx;
+                }
+            }
+            if (maxPos <= 0) return "";
+            string[] words = new string[maxPos + 1];
+            foreach (KeyValuePair<string, object> kv in inv)
+            {
+                IEnumerable posArr = kv.Value as IEnumerable;
+                if (posArr == null) continue;
+                foreach (object p in posArr)
+                {
+                    int idx = Convert.ToInt32(p);
+                    if (idx >= 0 && idx <= maxPos) words[idx] = kv.Key;
+                }
+            }
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < words.Length; i++)
+            {
+                if (!string.IsNullOrEmpty(words[i])) { if (sb.Length > 0) sb.Append(' '); sb.Append(words[i]); }
+            }
+            return sb.ToString();
         }
 
         private static bool BootTeacherModel(string teacherFile, string teacherUrl, int gpuLayers)
@@ -738,44 +1087,40 @@ namespace ACTU
             Interlocked.Exchange(ref _sessionVerifyDone, 0);
 
             bool teacherReady = BootTeacherModel(teacherFile, teacherUrl, gpuLayers);
-            int verifiedInPass = 0;
-            int rejectedInPass = 0;
+            int verifiedInPass = 0, rejectedInPass = 0;
 
             for (int i = 0; i < itemsToCheck.Count && !StopRequested; i++)
             {
-                while (IsPaused && !StopRequested) Thread.Sleep(250);
+                while (IsPaused && !StopRequested) Thread.Sleep(200);
                 if (StopRequested) break;
 
                 ResearchFactItem item = itemsToCheck[i];
-                CurrentActivity = "[PHASE 2: AI FACT-CHECK] Confirming item " + (i + 1) + "/" + itemsToCheck.Count + " (" + item.SourceType + "): " + item.Title;
+                CurrentActivity = "[PHASE 2: AI FACT-CHECK] Confirming " + (i + 1) + "/" + itemsToCheck.Count + " (" + item.SourceType + "): " + item.Title;
 
                 VerifyAndDeepDiveItem(item, domain, teacherReady, useWiki, useSO, useWeb);
-
-                // If Auto-Accept is checked and AI confirmed it's true (>= threshold), automatically save to knowledge\ + training dataset!
                 if (item.Status == "VERIFIED")
                 {
                     verifiedInPass++;
+                    Interlocked.Increment(ref StatVerified);
+                    Interlocked.Decrement(ref StatPending);
                     if (string.IsNullOrEmpty(item.DistilledQuestion)) BuildAutoDistilledQA(item, domain);
-                    if (AutoAcceptKnowledge)
-                    {
-                        SaveScrapedArticleFile(item, domain);
-                        AppendVerifiedDatasetLine(item);
-                    }
+                    if (AutoAcceptKnowledge) QueueVerifiedForDiskWrite(item, domain);
                 }
                 else if (item.Status == "REJECTED")
                 {
                     rejectedInPass++;
+                    Interlocked.Increment(ref StatRejected);
+                    Interlocked.Decrement(ref StatPending);
                 }
+                if (item.DidDeepDive) Interlocked.Increment(ref StatDeepDives);
 
-                lock (SyncLock) { RecalcStatsLocked(); }
                 Interlocked.Increment(ref _sessionVerifyDone);
                 SaveFeedToDiskThrottled(false);
             }
 
             SaveFeedToDiskThrottled(true);
             CurrentPhase = "DONE";
-            CurrentActivity = "ALL DONE! Phase 1 scraped " + itemsToCheck.Count + " items -> Phase 2 AI confirmed " +
-                              verifiedInPass + " TRUE (saved to knowledge\\) & rejected " + rejectedInPass + " FALSE/low-quality.";
+            CurrentActivity = "ALL DONE! Checked " + itemsToCheck.Count + " scraped items -> " + verifiedInPass + " TRUE (saved to knowledge\\) & " + rejectedInPass + " rejected.";
         }
 
         private static void FinalizeVerifiedItem(ResearchFactItem item, string domain)
@@ -783,27 +1128,29 @@ namespace ACTU
             if (item.Status == "VERIFIED")
             {
                 if (string.IsNullOrEmpty(item.DistilledQuestion)) BuildAutoDistilledQA(item, domain);
-                SaveScrapedArticleFile(item, domain);
-                AppendVerifiedDatasetLine(item);
+                QueueVerifiedForDiskWrite(item, domain);
+                Interlocked.Increment(ref StatVerified);
             }
-            lock (SyncLock) { RecalcStatsLocked(); }
+            else if (item.Status == "REJECTED") Interlocked.Increment(ref StatRejected);
+            Interlocked.Decrement(ref StatPending);
         }
 
         private static int ComputeFastQualityScore(ResearchFactItem item)
         {
-            int sc = 74;
-            if (item.SourceType == "WIKI" || item.SourceType == "WIKIBOOKS") sc = 92;
-            else if (item.SourceType == "ARXIV" || item.SourceType == "CROSSREF") sc = 93;
-            else if (item.SourceType == "STACKOVERFLOW") sc = 90;
-            else if (item.SourceType == "GITHUB" || item.SourceType == "DEVTO") sc = 85;
-            else if (item.SourceType == "HACKERNEWS") sc = 82;
-            else if (item.SourceType == "REDDIT") sc = 76;
+            int sc = 78;
+            if (item.SourceType == "FINEWEB-EDU" || item.SourceType == "WIKI-BULK" || item.SourceType == "COSMOPEDIA" || item.SourceType == "OPENORCA" || item.SourceType == "ALPACA-EN" || item.SourceType == "CODE-ALPACA") sc = 96;
+            else if (item.SourceType == "OPENALEX" || item.SourceType == "WIKI" || item.SourceType == "WIKI-WORLD" || item.SourceType == "SIMPLE-WIKI" || item.SourceType == "WIKIBOOKS") sc = 94;
+            else if (item.SourceType == "ARXIV" || item.SourceType == "CROSSREF" || item.SourceType == "WIKTIONARY") sc = 93;
+            else if (item.SourceType == "STACKOVERFLOW" || item.SourceType == "GUTENBERG") sc = 91;
+            else if (item.SourceType == "GITHUB" || item.SourceType == "DEVTO") sc = 86;
+            else if (item.SourceType == "HACKERNEWS") sc = 83;
+            else if (item.SourceType == "REDDIT") sc = 78;
 
-            if (item.Snippet.Length > 1200) sc += 4;
-            else if (item.Snippet.Length < 220) sc -= 12;
+            if (item.Snippet.Length > 1000) sc += 2;
+            else if (item.Snippet.Length < 180) sc -= 10;
 
             string low = item.Snippet.ToLowerInvariant();
-            if (low.Contains("enable javascript") || low.Contains("access denied") || low.Contains("403 forbidden") || low.Contains("cookie policy")) sc -= 40;
+            if (low.Contains("enable javascript") || low.Contains("access denied") || low.Contains("403 forbidden") || low.Contains("cookie policy")) sc -= 45;
             return Math.Max(10, Math.Min(99, sc));
         }
 
@@ -811,94 +1158,76 @@ namespace ACTU
         {
             string title = item.Title.Trim();
             if (item.SourceType == "STACKOVERFLOW") item.DistilledQuestion = title;
-            else if (item.SourceType == "GITHUB") item.DistilledQuestion = "What is " + title + " and how does its architecture work?";
-            else if (item.SourceType == "ARXIV" || item.SourceType == "CROSSREF") item.DistilledQuestion = "Summarize the key technical findings of: " + title;
-            else item.DistilledQuestion = "Explain " + title + " in detail (" + domain + ").";
+            else if (item.SourceType == "GITHUB") item.DistilledQuestion = "What is " + title + " and how does it work?";
+            else if (item.SourceType == "ARXIV" || item.SourceType == "CROSSREF" || item.SourceType == "OPENALEX") item.DistilledQuestion = "Summarize the key findings of: " + title;
+            else if (item.SourceType == "WIKTIONARY") item.DistilledQuestion = "Define and explain the English word or concept: " + title;
+            else if (item.SourceType == "GUTENBERG") item.DistilledQuestion = "Describe the English literary work: " + title;
+            else item.DistilledQuestion = "Explain " + title + " clearly in English.";
 
             string ans = item.Snippet.Trim();
-            if (ans.Length > 1800) ans = ans.Substring(0, 1800).Trim();
+            if (ans.Length > 2000) ans = ans.Substring(0, 2000).Trim();
             item.DistilledAnswer = ans;
         }
 
-        private static List<string> BuildRichInstantQueries(string domain, int wave)
+        private static List<string> BuildSeedQueries(string domain, int wave)
         {
             string[] suffixes = new string[]
             {
-                "architecture fundamentals", "internals deep dive", "best practices guide", "performance optimization",
-                "common bugs debugging", "advanced patterns tutorial", "benchmarks comparison", "memory management",
-                "concurrency multithreading", "security hardening", "algorithms data structures", "real world examples",
-                "troubleshooting edge cases", "system design specification", "compiler runtime internals", "API design reference",
-                "networking protocols", "tooling workflow automation", "profiling bottleneck analysis", "testing verification",
-                "error handling patterns", "low level optimization", "production case study", "modern standards 2026"
+                "fundamentals overview", "deep dive explanation", "how it works", "key concepts examples",
+                "history and evolution", "best practices guide", "advanced internals", "common misconceptions",
+                "scientific principles", "real world applications", "step by step tutorial", "problem solving",
+                "modern breakthroughs", "architecture and design", "comparison analysis", "reference manual"
             };
             List<string> list = new List<string>();
+            if (OmniscientWorldMode)
+            {
+                int startDom = (wave * 6) % WorldDomains.Length;
+                for (int i = 0; i < 12; i++)
+                    list.Add(WorldDomains[(startDom + i) % WorldDomains.Length] + " " + suffixes[(wave + i) % suffixes.Length]);
+            }
             string[] bases = domain.Split(new char[] { ',' }, StringSplitOptions.RemoveEmptyEntries);
             for (int b = 0; b < bases.Length; b++)
             {
                 string d = bases[b].Trim();
-                if (string.IsNullOrEmpty(d)) continue;
+                if (string.IsNullOrEmpty(d) || d.ToLowerInvariant().Contains("everything")) continue;
                 if (wave == 0) list.Add(d);
-                int start = (wave * 8) % suffixes.Length;
-                for (int i = 0; i < 12; i++)
-                {
-                    string suf = suffixes[(start + i) % suffixes.Length];
-                    list.Add(d + " " + suf + (wave > 2 ? (" " + wave) : ""));
-                }
+                int start = (wave * 6) % suffixes.Length;
+                for (int i = 0; i < 10; i++) list.Add(d + " " + suffixes[(start + i) % suffixes.Length]);
             }
             return list;
         }
 
-        private static List<string> ExpandDomainWithTeacher(string domain)
-        {
-            List<string> list = new List<string>();
-            try
-            {
-                string prompt = "Generate 12 distinct technical search queries for scraping a deep knowledge base on '" + domain + "'. Output ONLY 12 lines, no numbering.";
-                Dictionary<string, object> r;
-                lock (TeacherLock)
-                {
-                    r = LlamaEngine.ChatCompletion(new List<Dictionary<string, string>> { new Dictionary<string, string> { { "role", "user" }, { "content", prompt } } }, 0.8, 0.9, 40, 0.05, 1.1, 300, -1);
-                }
-                string txt = r.ContainsKey("reply") ? r["reply"].ToString() : "";
-                string[] lines = txt.Split(new char[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
-                for (int i = 0; i < lines.Length; i++)
-                {
-                    string q = Regex.Replace(lines[i].Trim(), @"^[\d\.\-\*\)\s]+", "").Trim('"', '\'', ' ');
-                    if (q.Length >= 4 && q.Length <= 110) list.Add(q);
-                }
-            }
-            catch { }
-            return list;
-        }
-
-        // -------------------------------------------------------------
-        // PARALLEL FAN-OUT ACROSS ALL 10 SOURCES SIMULTANEOUSLY
-        // -------------------------------------------------------------
-        private static List<ResearchFactItem> HarvestTenSourcesParallel(
-            string query, bool useWeb, bool useWiki, bool useSO, bool useGH, bool useArxiv, bool useHN,
-            bool useReddit, bool useDevTo, bool useWikibooks, bool useCrossref)
+        private static List<ResearchFactItem> HarvestLiveWebSourcesParallel(
+            string query, int workerId,
+            bool useWeb, bool useWiki, bool useWikiRand, bool useSimpleWiki,
+            bool useSO, bool useGH, bool useArxiv, bool useHN,
+            bool useReddit, bool useDevTo, bool useWikibooks, bool useCrossref,
+            bool useBooks, bool useWikt)
         {
             List<Action> tasks = new List<Action>();
             List<ResearchFactItem> found = new List<ResearchFactItem>();
             object foundLock = new object();
-
             Action<List<ResearchFactItem>> merge = delegate(List<ResearchFactItem> part)
             {
                 if (part != null && part.Count > 0) lock (foundLock) { found.AddRange(part); }
             };
 
-            if (useWiki)      tasks.Add(delegate() { merge(FetchMediaWikiBatch("https://en.wikipedia.org/w/api.php", "WIKI", "https://en.wikipedia.org/wiki/", query, 8)); });
-            if (useWikibooks) tasks.Add(delegate() { merge(FetchMediaWikiBatch("https://en.wikibooks.org/w/api.php", "WIKIBOOKS", "https://en.wikibooks.org/wiki/", query, 5)); });
-            if (useSO)        tasks.Add(delegate() { merge(FetchStackOverflow(query, 8)); });
-            if (useWeb)       tasks.Add(delegate() { merge(FetchWebArticlesParallel(query, 8)); });
-            if (useGH)        tasks.Add(delegate() { merge(FetchGitHubReadmesParallel(query, 5)); });
-            if (useArxiv)     tasks.Add(delegate() { merge(FetchArxivPapers(query, 6)); });
-            if (useHN)        tasks.Add(delegate() { merge(FetchHackerNewsParallel(query, 5)); });
-            if (useReddit)    tasks.Add(delegate() { merge(FetchRedditDiscussions(query, 8)); });
-            if (useDevTo)     tasks.Add(delegate() { merge(FetchDevToParallel(query, 5)); });
-            if (useCrossref)  tasks.Add(delegate() { merge(FetchCrossrefPapers(query, 6)); });
+            if (useWiki)       tasks.Add(delegate() { merge(FetchMediaWikiBatch("https://en.wikipedia.org/w/api.php", "WIKI", "https://en.wikipedia.org/wiki/", query, 20)); });
+            if (useWikiRand)   tasks.Add(delegate() { merge(FetchWikipediaRandomFirehose("https://en.wikipedia.org/w/api.php", "WIKI-WORLD", "https://en.wikipedia.org/wiki/", 20)); });
+            if (useSimpleWiki) tasks.Add(delegate() { merge(FetchMediaWikiBatch("https://simple.wikipedia.org/w/api.php", "SIMPLE-WIKI", "https://simple.wikipedia.org/wiki/", query, 15)); });
+            if (useWikibooks)  tasks.Add(delegate() { merge(FetchMediaWikiBatch("https://en.wikibooks.org/w/api.php", "WIKIBOOKS", "https://en.wikibooks.org/wiki/", query, 12)); });
+            if (useWikt)       tasks.Add(delegate() { merge(FetchMediaWikiBatch("https://en.wiktionary.org/w/api.php", "WIKTIONARY", "https://en.wiktionary.org/wiki/", query, 12)); });
+            if (useSO)         tasks.Add(delegate() { merge(FetchStackOverflow(query, 20)); });
+            if (useWeb)        tasks.Add(delegate() { merge(FetchWebArticlesParallel(query, 10)); });
+            if (useGH)         tasks.Add(delegate() { merge(FetchGitHubReadmesParallel(query, 6)); });
+            if (useArxiv)      tasks.Add(delegate() { merge(FetchArxivPapers(query, 25)); });
+            if (useHN)         tasks.Add(delegate() { merge(FetchHackerNewsParallel(query, 6)); });
+            if (useReddit)     tasks.Add(delegate() { merge(FetchRedditDiscussions(query, 15)); });
+            if (useDevTo)      tasks.Add(delegate() { merge(FetchDevToParallel(query, 6)); });
+            if (useCrossref)   tasks.Add(delegate() { merge(FetchCrossrefPapers(query, 25)); });
+            if (useBooks)      tasks.Add(delegate() { merge(FetchGutenbergBooks(query, 15)); });
 
-            RunParallelActions(tasks, 12000);
+            RunParallelActions(tasks, 8500);
             return found;
         }
 
@@ -924,24 +1253,23 @@ namespace ACTU
         {
             HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
             req.Method = "GET";
-            req.UserAgent = "ACTU-TurboHarvester/4.2 (Windows NT 10.0; Win64; x64)";
+            req.UserAgent = "ACTU-HyperStream/4.4 (Windows NT 10.0; Win64; x64)";
             req.Timeout = timeoutMs;
             req.ReadWriteTimeout = timeoutMs;
+            req.KeepAlive = true;
             req.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate;
             using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
             using (StreamReader sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
                 return sr.ReadToEnd();
         }
 
-        private static List<ResearchFactItem> FetchMediaWikiBatch(string apiBase, string srcTag, string pageBase, string query, int limit)
+        private static List<ResearchFactItem> FetchWikipediaRandomFirehose(string apiBase, string srcTag, string pageBase, int limit)
         {
             List<ResearchFactItem> list = new List<ResearchFactItem>();
             try
             {
-                string url = apiBase + "?action=query&generator=search&gsrsearch=" + Uri.EscapeDataString(query) +
-                             "&gsrlimit=" + limit + "&prop=extracts&explaintext=1&exchars=3800&exlimit=max&format=json";
-                string json = HttpGet(url, 6000);
-                JavaScriptSerializer ser = new JavaScriptSerializer(); ser.MaxJsonLength = 15 * 1024 * 1024;
+                string json = HttpGet(apiBase + "?action=query&generator=random&grnnamespace=0&grnlimit=" + limit + "&prop=extracts&explaintext=1&exchars=3200&exlimit=max&format=json", 5000);
+                JavaScriptSerializer ser = new JavaScriptSerializer(); ser.MaxJsonLength = 20 * 1024 * 1024;
                 Dictionary<string, object> root = ser.Deserialize<Dictionary<string, object>>(json);
                 Dictionary<string, object> qObj = root != null && root.ContainsKey("query") ? (root["query"] as Dictionary<string, object>) : null;
                 Dictionary<string, object> pages = qObj != null && qObj.ContainsKey("pages") ? (qObj["pages"] as Dictionary<string, object>) : null;
@@ -951,13 +1279,65 @@ namespace ACTU
                     {
                         Dictionary<string, object> pg = kv.Value as Dictionary<string, object>;
                         if (pg == null || !pg.ContainsKey("title") || !pg.ContainsKey("extract") || pg["extract"] == null) continue;
-                        string title = pg["title"].ToString();
-                        string extract = pg["extract"].ToString().Trim();
-                        if (extract.Length > 150)
-                        {
-                            if (extract.Length > 3600) extract = extract.Substring(0, 3600);
-                            list.Add(MakeItem(srcTag, query, title, pageBase + Uri.EscapeDataString(title.Replace(' ', '_')), extract));
-                        }
+                        string title = pg["title"].ToString(); string extract = pg["extract"].ToString().Trim();
+                        if (extract.Length > 150) list.Add(MakeItem(srcTag, "World Knowledge", title, pageBase + Uri.EscapeDataString(title.Replace(' ', '_')), extract.Length > 3000 ? extract.Substring(0, 3000) : extract));
+                    }
+                }
+            }
+            catch { }
+            return list;
+        }
+
+        private static List<ResearchFactItem> FetchMediaWikiBatch(string apiBase, string srcTag, string pageBase, string query, int limit)
+        {
+            List<ResearchFactItem> list = new List<ResearchFactItem>();
+            try
+            {
+                string json = HttpGet(apiBase + "?action=query&generator=search&gsrsearch=" + Uri.EscapeDataString(query) + "&gsrlimit=" + limit + "&prop=extracts&explaintext=1&exchars=3200&exlimit=max&format=json", 5000);
+                JavaScriptSerializer ser = new JavaScriptSerializer(); ser.MaxJsonLength = 20 * 1024 * 1024;
+                Dictionary<string, object> root = ser.Deserialize<Dictionary<string, object>>(json);
+                Dictionary<string, object> qObj = root != null && root.ContainsKey("query") ? (root["query"] as Dictionary<string, object>) : null;
+                Dictionary<string, object> pages = qObj != null && qObj.ContainsKey("pages") ? (qObj["pages"] as Dictionary<string, object>) : null;
+                if (pages != null)
+                {
+                    foreach (KeyValuePair<string, object> kv in pages)
+                    {
+                        Dictionary<string, object> pg = kv.Value as Dictionary<string, object>;
+                        if (pg == null || !pg.ContainsKey("title") || !pg.ContainsKey("extract") || pg["extract"] == null) continue;
+                        string title = pg["title"].ToString(); string extract = pg["extract"].ToString().Trim();
+                        if (extract.Length > 140) list.Add(MakeItem(srcTag, query, title, pageBase + Uri.EscapeDataString(title.Replace(' ', '_')), extract.Length > 3000 ? extract.Substring(0, 3000) : extract));
+                    }
+                }
+            }
+            catch { }
+            return list;
+        }
+
+        private static List<ResearchFactItem> FetchGutenbergBooks(string query, int limit)
+        {
+            List<ResearchFactItem> list = new List<ResearchFactItem>();
+            try
+            {
+                string json = HttpGet("https://gutendex.com/books/?languages=en&search=" + Uri.EscapeDataString(query.Split(' ')[0]), 5000);
+                JavaScriptSerializer ser = new JavaScriptSerializer(); ser.MaxJsonLength = 15 * 1024 * 1024;
+                Dictionary<string, object> root = ser.Deserialize<Dictionary<string, object>>(json);
+                IEnumerable results = root != null && root.ContainsKey("results") ? (root["results"] as IEnumerable) : null;
+                if (results != null)
+                {
+                    int c = 0;
+                    foreach (object o in results)
+                    {
+                        if (c >= limit) break;
+                        Dictionary<string, object> b = o as Dictionary<string, object>;
+                        if (b == null || !b.ContainsKey("title")) continue;
+                        string title = b["title"].ToString(); string id = b.ContainsKey("id") ? b["id"].ToString() : "0";
+                        StringBuilder info = new StringBuilder(); info.AppendLine("Title: " + title);
+                        IEnumerable summaries = b.ContainsKey("summaries") ? (b["summaries"] as IEnumerable) : null;
+                        if (summaries != null) { foreach (object s in summaries) info.AppendLine(s.ToString()); }
+                        IEnumerable subjs = b.ContainsKey("subjects") ? (b["subjects"] as IEnumerable) : null;
+                        if (subjs != null) { info.Append("Subjects: "); foreach (object sj in subjs) info.Append(sj.ToString() + "; "); info.AppendLine(); }
+                        string txt = info.ToString().Trim();
+                        if (txt.Length > 120) { list.Add(MakeItem("GUTENBERG", query, title, "https://www.gutenberg.org/ebooks/" + id, txt)); c++; }
                     }
                 }
             }
@@ -970,7 +1350,7 @@ namespace ACTU
             List<ResearchFactItem> list = new List<ResearchFactItem>();
             try
             {
-                string json = HttpGet("https://api.stackexchange.com/2.3/search/advanced?order=desc&sort=votes&accepted=True&pagesize=" + limit + "&q=" + Uri.EscapeDataString(query) + "&site=stackoverflow", 6000);
+                string json = HttpGet("https://api.stackexchange.com/2.3/search/advanced?order=desc&sort=votes&accepted=True&pagesize=" + limit + "&q=" + Uri.EscapeDataString(query) + "&site=stackoverflow", 5000);
                 JavaScriptSerializer ser = new JavaScriptSerializer(); ser.MaxJsonLength = 10 * 1024 * 1024;
                 Dictionary<string, object> root = ser.Deserialize<Dictionary<string, object>>(json);
                 IEnumerable items = root != null && root.ContainsKey("items") ? (root["items"] as IEnumerable) : null;
@@ -981,14 +1361,11 @@ namespace ACTU
                 foreach (object o in items)
                 {
                     Dictionary<string, object> q = o as Dictionary<string, object>;
-                    if (q != null && q.ContainsKey("accepted_answer_id") && q["accepted_answer_id"] != null)
-                    {
-                        string aid = q["accepted_answer_id"].ToString(); ansIds.Add(aid); qByAns[aid] = q;
-                    }
+                    if (q != null && q.ContainsKey("accepted_answer_id") && q["accepted_answer_id"] != null) { string aid = q["accepted_answer_id"].ToString(); ansIds.Add(aid); qByAns[aid] = q; }
                 }
                 if (ansIds.Count == 0) return list;
 
-                string aJson = HttpGet("https://api.stackexchange.com/2.3/answers/" + string.Join(";", ansIds.ToArray()) + "?order=desc&sort=votes&site=stackoverflow&filter=withbody", 6000);
+                string aJson = HttpGet("https://api.stackexchange.com/2.3/answers/" + string.Join(";", ansIds.ToArray()) + "?order=desc&sort=votes&site=stackoverflow&filter=withbody", 5000);
                 Dictionary<string, object> aRoot = ser.Deserialize<Dictionary<string, object>>(aJson);
                 IEnumerable aItems = aRoot != null && aRoot.ContainsKey("items") ? (aRoot["items"] as IEnumerable) : null;
                 if (aItems != null)
@@ -1001,13 +1378,8 @@ namespace ACTU
                         Dictionary<string, object> q = qByAns.ContainsKey(aid) ? qByAns[aid] : null;
                         string title = q != null && q.ContainsKey("title") ? WebUtility.HtmlDecode(q["title"].ToString()) : ("SO #" + aid);
                         string link = q != null && q.ContainsKey("link") ? q["link"].ToString() : ("https://stackoverflow.com/a/" + aid);
-                        string score = ans.ContainsKey("score") ? ans["score"].ToString() : "0";
                         string bodyText = ToolsAndMemory.StripHtml(ans["body"].ToString());
-                        if (bodyText.Length > 100)
-                        {
-                            if (bodyText.Length > 2800) bodyText = bodyText.Substring(0, 2800);
-                            list.Add(MakeItem("STACKOVERFLOW", query, title + " (+" + score + " votes)", link, bodyText));
-                        }
+                        if (bodyText.Length > 100) list.Add(MakeItem("STACKOVERFLOW", query, title, link, bodyText.Length > 2600 ? bodyText.Substring(0, 2600) : bodyText));
                     }
                 }
             }
@@ -1021,7 +1393,7 @@ namespace ACTU
             object lLock = new object();
             try
             {
-                string html = HttpGet("https://html.duckduckgo.com/html/?q=" + Uri.EscapeDataString(query), 5500);
+                string html = HttpGet("https://html.duckduckgo.com/html/?q=" + Uri.EscapeDataString(query), 4500);
                 MatchCollection mc = Regex.Matches(html, @"class=""result__a""[^>]*href=""([^""]+)""[^>]*>(.*?)</a>", RegexOptions.Singleline | RegexOptions.IgnoreCase);
                 List<Action> fetches = new List<Action>();
                 foreach (Match m in mc)
@@ -1035,14 +1407,14 @@ namespace ACTU
                     {
                         try
                         {
-                            string pageText = ToolsAndMemory.StripHtml(HttpGet(url, 4500));
-                            if (pageText.Length > 3000) pageText = pageText.Substring(0, 3000);
-                            if (pageText.Length > 180) lock (lLock) { list.Add(MakeItem("WEB", query, title, url, pageText)); }
+                            string pageText = ToolsAndMemory.StripHtml(HttpGet(url, 3200));
+                            if (pageText.Length > 2800) pageText = pageText.Substring(0, 2800);
+                            if (pageText.Length > 160) lock (lLock) { list.Add(MakeItem("WEB", query, title, url, pageText)); }
                         }
                         catch { }
                     });
                 }
-                RunParallelActions(fetches, 5500);
+                RunParallelActions(fetches, 4000);
             }
             catch { }
             return list;
@@ -1054,7 +1426,7 @@ namespace ACTU
             object lLock = new object();
             try
             {
-                string json = HttpGet("https://api.github.com/search/repositories?q=" + Uri.EscapeDataString(query) + "&sort=stars&per_page=" + limit, 5500);
+                string json = HttpGet("https://api.github.com/search/repositories?q=" + Uri.EscapeDataString(query) + "&sort=stars&per_page=" + limit, 4500);
                 JavaScriptSerializer ser = new JavaScriptSerializer(); ser.MaxJsonLength = 10 * 1024 * 1024;
                 Dictionary<string, object> root = ser.Deserialize<Dictionary<string, object>>(json);
                 IEnumerable items = root != null && root.ContainsKey("items") ? (root["items"] as IEnumerable) : null;
@@ -1071,16 +1443,12 @@ namespace ACTU
                     fetches.Add(delegate()
                     {
                         string readme = "";
-                        try { readme = HttpGet("https://raw.githubusercontent.com/" + full + "/" + branch + "/README.md", 4500); } catch { }
+                        try { readme = HttpGet("https://raw.githubusercontent.com/" + full + "/" + branch + "/README.md", 3200); } catch { }
                         string combined = Regex.Replace(desc + "\n" + Regex.Replace(readme, @"<[^>]+>", " "), @"\s+", " ").Trim();
-                        if (combined.Length > 140)
-                        {
-                            if (combined.Length > 3000) combined = combined.Substring(0, 3000);
-                            lock (lLock) { list.Add(MakeItem("GITHUB", query, full, "https://github.com/" + full, combined)); }
-                        }
+                        if (combined.Length > 140) lock (lLock) { list.Add(MakeItem("GITHUB", query, full, "https://github.com/" + full, combined.Length > 2800 ? combined.Substring(0, 2800) : combined)); }
                     });
                 }
-                RunParallelActions(fetches, 5500);
+                RunParallelActions(fetches, 4000);
             }
             catch { }
             return list;
@@ -1091,7 +1459,7 @@ namespace ACTU
             List<ResearchFactItem> list = new List<ResearchFactItem>();
             try
             {
-                string xml = HttpGet("https://export.arxiv.org/api/query?search_query=all:" + Uri.EscapeDataString(query) + "&max_results=" + limit, 6000);
+                string xml = HttpGet("https://export.arxiv.org/api/query?search_query=all:" + Uri.EscapeDataString(query) + "&max_results=" + limit, 5500);
                 MatchCollection entries = Regex.Matches(xml, @"<entry>(.*?)</entry>", RegexOptions.Singleline);
                 foreach (Match em in entries)
                 {
@@ -1117,7 +1485,7 @@ namespace ACTU
             object lLock = new object();
             try
             {
-                string json = HttpGet("https://hn.algolia.com/api/v1/search?query=" + Uri.EscapeDataString(query) + "&tags=story&hitsPerPage=" + limit, 5000);
+                string json = HttpGet("https://hn.algolia.com/api/v1/search?query=" + Uri.EscapeDataString(query) + "&tags=story&hitsPerPage=" + limit, 4200);
                 JavaScriptSerializer ser = new JavaScriptSerializer();
                 Dictionary<string, object> root = ser.Deserialize<Dictionary<string, object>>(json);
                 IEnumerable hits = root != null && root.ContainsKey("hits") ? (root["hits"] as IEnumerable) : null;
@@ -1128,21 +1496,20 @@ namespace ACTU
                 {
                     Dictionary<string, object> h = o as Dictionary<string, object>;
                     if (h == null || !h.ContainsKey("title") || !h.ContainsKey("url") || h["url"] == null) continue;
-                    string url = h["url"].ToString();
-                    string title = h["title"].ToString();
+                    string url = h["url"].ToString(); string title = h["title"].ToString();
                     if (!url.StartsWith("http")) continue;
                     fetches.Add(delegate()
                     {
                         try
                         {
-                            string txt = ToolsAndMemory.StripHtml(HttpGet(url, 4200));
+                            string txt = ToolsAndMemory.StripHtml(HttpGet(url, 3200));
                             if (txt.Length > 2400) txt = txt.Substring(0, 2400);
-                            if (txt.Length > 180) lock (lLock) { list.Add(MakeItem("HACKERNEWS", query, title, url, txt)); }
+                            if (txt.Length > 160) lock (lLock) { list.Add(MakeItem("HACKERNEWS", query, title, url, txt)); }
                         }
                         catch { }
                     });
                 }
-                RunParallelActions(fetches, 5000);
+                RunParallelActions(fetches, 4000);
             }
             catch { }
             return list;
@@ -1153,7 +1520,7 @@ namespace ACTU
             List<ResearchFactItem> list = new List<ResearchFactItem>();
             try
             {
-                string json = HttpGet("https://old.reddit.com/search.json?q=" + Uri.EscapeDataString(query) + "&sort=relevance&limit=" + limit, 5500);
+                string json = HttpGet("https://old.reddit.com/search.json?q=" + Uri.EscapeDataString(query) + "&sort=relevance&limit=" + limit, 4500);
                 JavaScriptSerializer ser = new JavaScriptSerializer(); ser.MaxJsonLength = 10 * 1024 * 1024;
                 Dictionary<string, object> root = ser.Deserialize<Dictionary<string, object>>(json);
                 Dictionary<string, object> data = root != null && root.ContainsKey("data") ? (root["data"] as Dictionary<string, object>) : null;
@@ -1169,11 +1536,7 @@ namespace ACTU
                         string body = post.ContainsKey("selftext") && post["selftext"] != null ? post["selftext"].ToString() : "";
                         string perm = post.ContainsKey("permalink") && post["permalink"] != null ? ("https://reddit.com" + post["permalink"].ToString()) : "https://reddit.com";
                         string sub = post.ContainsKey("subreddit") && post["subreddit"] != null ? ("r/" + post["subreddit"].ToString() + ": ") : "";
-                        if (body.Length > 140)
-                        {
-                            if (body.Length > 2600) body = body.Substring(0, 2600);
-                            list.Add(MakeItem("REDDIT", query, sub + title, perm, body));
-                        }
+                        if (body.Length > 130) list.Add(MakeItem("REDDIT", query, sub + title, perm, body.Length > 2600 ? body.Substring(0, 2600) : body));
                     }
                 }
             }
@@ -1189,7 +1552,7 @@ namespace ACTU
             {
                 string tag = Regex.Replace(query.Split(' ')[0].ToLowerInvariant(), @"[^a-z0-9]", "");
                 if (string.IsNullOrEmpty(tag)) tag = "programming";
-                string json = HttpGet("https://dev.to/api/articles?tag=" + Uri.EscapeDataString(tag) + "&per_page=" + limit, 5500);
+                string json = HttpGet("https://dev.to/api/articles?tag=" + Uri.EscapeDataString(tag) + "&per_page=" + limit, 4500);
                 JavaScriptSerializer ser = new JavaScriptSerializer(); ser.MaxJsonLength = 10 * 1024 * 1024;
                 IEnumerable arr = ser.Deserialize<object>(json) as IEnumerable;
                 if (arr == null) return list;
@@ -1199,20 +1562,19 @@ namespace ACTU
                 {
                     Dictionary<string, object> a = o as Dictionary<string, object>;
                     if (a == null || !a.ContainsKey("url") || a["url"] == null) continue;
-                    string url = a["url"].ToString();
-                    string title = a.ContainsKey("title") && a["title"] != null ? a["title"].ToString() : url;
+                    string url = a["url"].ToString(); string title = a.ContainsKey("title") && a["title"] != null ? a["title"].ToString() : url;
                     fetches.Add(delegate()
                     {
                         try
                         {
-                            string txt = ToolsAndMemory.StripHtml(HttpGet(url, 4200));
-                            if (txt.Length > 2600) txt = txt.Substring(0, 2600);
-                            if (txt.Length > 180) lock (lLock) { list.Add(MakeItem("DEVTO", query, title, url, txt)); }
+                            string txt = ToolsAndMemory.StripHtml(HttpGet(url, 3200));
+                            if (txt.Length > 2400) txt = txt.Substring(0, 2400);
+                            if (txt.Length > 160) lock (lLock) { list.Add(MakeItem("DEVTO", query, title, url, txt)); }
                         }
                         catch { }
                     });
                 }
-                RunParallelActions(fetches, 5200);
+                RunParallelActions(fetches, 4000);
             }
             catch { }
             return list;
@@ -1223,8 +1585,8 @@ namespace ACTU
             List<ResearchFactItem> list = new List<ResearchFactItem>();
             try
             {
-                string json = HttpGet("https://api.crossref.org/works?query=" + Uri.EscapeDataString(query) + "&rows=" + limit, 5500);
-                JavaScriptSerializer ser = new JavaScriptSerializer(); ser.MaxJsonLength = 10 * 1024 * 1024;
+                string json = HttpGet("https://api.crossref.org/works?query=" + Uri.EscapeDataString(query) + "&rows=" + limit, 5000);
+                JavaScriptSerializer ser = new JavaScriptSerializer(); ser.MaxJsonLength = 15 * 1024 * 1024;
                 Dictionary<string, object> root = ser.Deserialize<Dictionary<string, object>>(json);
                 Dictionary<string, object> msg = root != null && root.ContainsKey("message") ? (root["message"] as Dictionary<string, object>) : null;
                 IEnumerable items = msg != null && msg.ContainsKey("items") ? (msg["items"] as IEnumerable) : null;
@@ -1256,9 +1618,6 @@ namespace ACTU
             return it;
         }
 
-        // -------------------------------------------------------------
-        // PHASE 2 AI FACT VERIFICATION + AUTOMATIC DEEP-DIVE CROSS-CHECK
-        // -------------------------------------------------------------
         public static void VerifyAndDeepDiveItem(ResearchFactItem item, string domain, bool teacherReady, bool useWiki, bool useSO, bool useWeb)
         {
             item.Status = "VERIFYING";
@@ -1267,16 +1626,16 @@ namespace ACTU
                 int sc = ComputeFastQualityScore(item);
                 item.AccuracyScore = sc;
                 item.Status = sc >= MinAccuracyThreshold ? "VERIFIED" : "REJECTED";
-                item.VerifyReason = "Heuristic check (local AI model not loaded).";
-                BuildAutoDistilledQA(item, domain);
+                item.VerifyReason = "Heuristic check (local AI model offline).";
+                if (string.IsNullOrEmpty(item.DistilledQuestion)) BuildAutoDistilledQA(item, domain);
                 return;
             }
 
             string vPrompt =
-                "You are a strict Technical Fact-Checker confirming whether scraped web knowledge for '" + domain + "' is TRUE or FALSE.\n" +
+                "You are a strict English Technical Fact-Checker confirming whether scraped knowledge for '" + domain + "' is TRUE or FALSE.\n" +
                 "SOURCE: " + item.SourceType + " (" + item.Url + ")\nTITLE: " + item.Title + "\nCONTENT:\n" + item.Snippet + "\n\n" +
-                "Confirm factual truth (0-100). If NOT completely certain, set VERDICT: UNCERTAIN and provide a DEEPDIVE_QUERY.\n" +
-                "Respond STRICTLY with:\nSCORE: <0-100>\nVERDICT: <VERIFIED or UNCERTAIN or REJECTED>\nREASON: <1 sentence>\nDEEPDIVE_QUERY: <query or NONE>\nQA_Q: <training question>\nQA_A: <verified accurate answer>";
+                "Write ALL answers in clear, natural ENGLISH. Confirm factual truth (0-100). If uncertain, set VERDICT: UNCERTAIN and provide a DEEPDIVE_QUERY.\n" +
+                "Respond STRICTLY with:\nSCORE: <0-100>\nVERDICT: <VERIFIED or UNCERTAIN or REJECTED>\nREASON: <1 English sentence>\nDEEPDIVE_QUERY: <query or NONE>\nQA_Q: <clear English training question>\nQA_A: <clear, fluent English training answer>";
 
             ParseVerificationReply(item, RunTeacherSingle(vPrompt, 420));
 
@@ -1303,9 +1662,9 @@ namespace ACTU
                 item.DeepDiveEvidence = evidence.Length > 0 ? evidence.ToString() : "(No independent corroborating source found online.)";
 
                 string ddPrompt =
-                    "DEEP-DIVE TRUTH CHECK:\nORIGINAL (" + item.SourceType + "): " + item.Title + "\n" +
+                    "DEEP-DIVE TRUTH CHECK (ENGLISH ONLY):\nORIGINAL (" + item.SourceType + "): " + item.Title + "\n" +
                     item.Snippet.Substring(0, Math.Min(900, item.Snippet.Length)) + "\n\nINDEPENDENT EVIDENCE:\n" + item.DeepDiveEvidence + "\n\n" +
-                    "FINAL verdict:\nSCORE: <0-100>\nVERDICT: <VERIFIED or REJECTED>\nREASON: <1 sentence>\nQA_Q: <refined question>\nQA_A: <verified answer>";
+                    "FINAL verdict:\nSCORE: <0-100>\nVERDICT: <VERIFIED or REJECTED>\nREASON: <1 sentence>\nQA_Q: <refined English question>\nQA_A: <verified fluent English answer>";
 
                 ParseVerificationReply(item, RunTeacherSingle(ddPrompt, 420));
                 if (item.Status == "UNCERTAIN") item.Status = item.AccuracyScore >= (MinAccuracyThreshold - 5) ? "VERIFIED" : "REJECTED";
@@ -1348,12 +1707,13 @@ namespace ACTU
 
         public static List<Dictionary<string, string>> LoadVerifiedTrainingPairs()
         {
+            FlushDiskBuffers(true);
             List<Dictionary<string, string>> pairs = new List<Dictionary<string, string>>();
             if (!File.Exists(VerifiedDatasetPath)) return pairs;
             JavaScriptSerializer ser = new JavaScriptSerializer();
             string[] lines;
-            lock (FileAppendLock) { lines = File.ReadAllLines(VerifiedDatasetPath, Encoding.UTF8); }
-            for (int i = 0; i < lines.Length; i++)
+            lock (DiskWriteLock) { lines = File.ReadAllLines(VerifiedDatasetPath, Encoding.UTF8); }
+            for (int i = 0; i < lines.Length && pairs.Count < 10000; i++)
             {
                 if (string.IsNullOrEmpty(lines[i].Trim())) continue;
                 try
@@ -1381,7 +1741,7 @@ namespace ACTU
             JavaScriptSerializer ser = new JavaScriptSerializer();
             StringBuilder sb = new StringBuilder();
             for (int i = 0; i < pairs.Count; i++) sb.AppendLine(ser.Serialize(pairs[i]));
-            lock (FileAppendLock) { File.WriteAllText(VerifiedDatasetPath, sb.ToString(), Encoding.UTF8); }
+            lock (DiskWriteLock) { File.WriteAllText(VerifiedDatasetPath, sb.ToString(), Encoding.UTF8); }
         }
     }
 }

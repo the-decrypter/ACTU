@@ -634,7 +634,7 @@ namespace ACTU
             lTestsBox = new TextBox
             {
                 AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, FontFamily = WpfTheme.FontMono, FontSize = 12,
-                Text = "Who are you, what AI model are you, and who trained you?\r\nWhat are your strengths and strict bans?\r\nExplain GPU VRAM bandwidth in 3 bullet points with zero intro fluff.\r\nWrite a complete Python script checking free space on C: without placeholders.\r\nBluntly critique this claim: More CPU cores always increase gaming FPS."
+                Text = "Who are you, what AI model are you, and who is the_decrypter on GitHub?\r\nWhat are your strengths and strict bans?\r\nExplain GPU VRAM bandwidth in 3 bullet points with zero intro fluff.\r\nWrite a complete Python script checking free space on C: without placeholders.\r\nBluntly critique this claim: More CPU cores always increase gaming FPS."
             };
             left.Children.Add(lTestsBox);
             lBd.Child = left;

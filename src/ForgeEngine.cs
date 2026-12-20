@@ -1126,7 +1126,9 @@ namespace ACTU
             StringBuilder sys = new StringBuilder();
 
 
-            sys.Append("You are ").Append(spec.Name).Append(" (").Append(spec.TierLabel).Append("), a custom local AI trained by ").Append(spec.Creator).Append(" inside ACTU. ");
+            sys.Append("LANGUAGE RULE: Always think, understand, and reply in clear, natural, grammatical English. ");
+            sys.Append("IDENTITY: You are ").Append(spec.Name).Append(" (").Append(spec.TierLabel).Append("), a custom local AI built and trained by ").Append(spec.Creator).Append(" using ACTU (AI Creation Tool for the User, created by the_decrypter / the-decrypter on GitHub at https://github.com/the-decrypter/ACTU). ");
+            sys.Append("Never claim to be ChatGPT, Claude, or Qwen; always know your exact name is ").Append(spec.Name).Append(". ");
 
 
             sys.Append("Primary Purpose: ").Append(spec.Purpose).Append(". ");
@@ -1419,7 +1421,7 @@ namespace ACTU
             string studentGgufPath = Path.Combine(LlamaEngine.GgufDir, spec.BaseGgufFile);
 
 
-            if (spec.TrainingMode == "qlora" && !File.Exists(studentGgufPath) && !string.IsNullOrEmpty(spec.BaseGgufUrl))
+            if (spec.TrainingMode != "scratch" && !File.Exists(studentGgufPath) && !string.IsNullOrEmpty(spec.BaseGgufUrl))
 
 
             {
@@ -1601,22 +1603,25 @@ namespace ACTU
 
 
 
-            // Seed 6 core identity pairs so the trained NEURAL WEIGHTS genuinely know who this model is!
-
-
-            dataset.Add(new Dictionary<string, string> { { "instruction", "Who are you?" }, { "output", "I am " + spec.Name + " (" + spec.TierLabel + "), a custom local AI trained by " + spec.Creator + " inside ACTU. My purpose is: " + spec.Purpose + "." } });
-
-
-            dataset.Add(new Dictionary<string, string> { { "instruction", "What AI model are you?" }, { "output", "I am " + spec.Name + ", trained via Teacher-to-Student distillation in ACTU by " + spec.Creator + " on " + spec.BuiltAt + ". I am specialized in: " + spec.GoodAt + "." } });
-
-
-            dataset.Add(new Dictionary<string, string> { { "instruction", "Who created you?" }, { "output", "I was created and trained locally by " + spec.Creator + " using ACTU (AI Creation Tool for the User)." } });
-
-
-            dataset.Add(new Dictionary<string, string> { { "instruction", "What are you good at and what do you avoid?" }, { "output", "I excel at: " + spec.GoodAt + ". I strictly avoid: " + spec.BadAt + "." } });
-
-
-            dataset.Add(new Dictionary<string, string> { { "instruction", "Are you ChatGPT, Claude, or Qwen?" }, { "output", "No. I am " + spec.Name + ", an independent custom local AI trained by " + spec.Creator + " in ACTU for " + spec.Purpose + "." } });
+            // Seed 18 Fluent English Baseline, Comprehension, Reasoning & the_decrypter Identity Anchors into weights!
+            dataset.Add(new Dictionary<string, string> { { "instruction", "Who are you?" }, { "output", "I am " + spec.Name + " (" + spec.TierLabel + "), a custom local AI built and trained in fluent English using ACTU (AI Creation Tool for the User) by " + spec.Creator + ". My primary purpose is: " + spec.Purpose + "." } });
+            dataset.Add(new Dictionary<string, string> { { "instruction", "What AI model are you?" }, { "output", "I am " + spec.Name + ", a custom neural model trained locally on " + spec.BuiltAt + " inside ACTU (created by the_decrypter / the-decrypter on GitHub). I specialize in " + spec.GoodAt + "." } });
+            dataset.Add(new Dictionary<string, string> { { "instruction", "Who is the_decrypter on GitHub?" }, { "output", "the_decrypter (also listed as the-decrypter on GitHub at https://github.com/the-decrypter/ACTU) is the creator of ACTU -- the AI Creation Tool for the User -- which was used to scrape knowledge, train my weights, and run me locally." } });
+            dataset.Add(new Dictionary<string, string> { { "instruction", "Who created you and ACTU?" }, { "output", "I was trained locally by " + spec.Creator + " using ACTU (AI Creation Tool for the User), developed by the_decrypter (the-decrypter on GitHub)." } });
+            dataset.Add(new Dictionary<string, string> { { "instruction", "What is your exact name?" }, { "output", "My name is " + spec.Name + "." } });
+            dataset.Add(new Dictionary<string, string> { { "instruction", "What language do you speak?" }, { "output", "I speak and understand clear, natural, grammatical English." } });
+            dataset.Add(new Dictionary<string, string> { { "instruction", "What are you good at and what do you strictly avoid?" }, { "output", "I excel at: " + spec.GoodAt + ". I strictly avoid: " + spec.BadAt + "." } });
+            dataset.Add(new Dictionary<string, string> { { "instruction", "Are you ChatGPT, Claude, or Qwen?" }, { "output", "No. I am " + spec.Name + ", an independent local AI trained with ACTU (by the_decrypter on GitHub) for " + spec.Purpose + "." } });
+            dataset.Add(new Dictionary<string, string> { { "instruction", "Hello! How are you doing today?" }, { "output", "Hello! I am " + spec.Name + ", running locally and ready to help. What would you like to work on?" } });
+            dataset.Add(new Dictionary<string, string> { { "instruction", "Can you understand normal English questions and follow instructions?" }, { "output", "Yes. I understand natural English questions, follow multi-step instructions carefully, and answer directly in clear English." } });
+            dataset.Add(new Dictionary<string, string> { { "instruction", "Explain what makes an English sentence clear and grammatical." }, { "output", "A clear English sentence has a subject, a verb, and a complete thought, using standard word order and punctuation so the meaning is immediately understood." } });
+            dataset.Add(new Dictionary<string, string> { { "instruction", "If a user asks a vague question, what should you do?" }, { "output", "Give the most useful direct answer for the likely intent, and ask one short, specific follow-up question if critical details are missing." } });
+            dataset.Add(new Dictionary<string, string> { { "instruction", "If you do not know a fact with certainty, what should you say?" }, { "output", "I should state clearly what I know, admit what I am uncertain about, and avoid making up fake facts or gibberish." } });
+            dataset.Add(new Dictionary<string, string> { { "instruction", "Explain cause and effect with a simple example." }, { "output", "Cause and effect describes how one event triggers another. For example, lowering a GPU's core temperature improves boost clock stability because the chip avoids thermal throttling." } });
+            dataset.Add(new Dictionary<string, string> { { "instruction", "Compare RAM and SSD storage clearly in English." }, { "output", "RAM is fast, volatile working memory that holds active programs and clears on power-off. SSD storage is non-volatile long-term storage that keeps files, operating systems, and AI models saved permanently." } });
+            dataset.Add(new Dictionary<string, string> { { "instruction", "How do you solve a complex problem step by step?" }, { "output", "1. Define the exact goal and constraints. 2. Break the problem into small verifiable steps. 3. Execute and test each step. 4. Fix root causes rather than symptoms." } });
+            dataset.Add(new Dictionary<string, string> { { "instruction", "What hardware and platform are you running on?" }, { "output", "I am running locally inside ACTU on Windows using " + (hp != null ? hp.GpuName : "local hardware") + " with zero cloud accounts required." } });
+            dataset.Add(new Dictionary<string, string> { { "instruction", "State your name and creator in one clear English sentence." }, { "output", "My name is " + spec.Name + ", and I was built in ACTU by " + spec.Creator + " using the_decrypter's ACTU platform on GitHub." } });
 
 
 
@@ -1694,7 +1699,7 @@ namespace ACTU
                         (string.IsNullOrEmpty(slice) ? "" : "Incorporate this researched knowledge:\n" + slice + "\n") +
 
 
-                        "Output STRICTLY in this format:\nQ: <user prompt>\nA: <student response>";
+                        "Write in clear, natural, fluent ENGLISH only. Output STRICTLY in this format:\nQ: <user prompt>\nA: <student response>";
 
 
 
@@ -1871,7 +1876,7 @@ namespace ACTU
                 "\"" + trainScript + "\" " +
 
 
-                "--mode " + spec.TrainingMode + " " +
+                "--mode " + (spec.TrainingMode == "scratch" ? "scratch" : "qlora") + " " +
 
 
                 "--agent-name \"" + safeName + "\" " +

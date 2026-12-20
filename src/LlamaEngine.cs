@@ -63,7 +63,8 @@ namespace ACTU
 
         public static readonly StudentBaseSpec[] StudentBases = new StudentBaseSpec[]
         {
-            new StudentBaseSpec("NANO 0.5B (Fastest Real QLoRA Training)", "Qwen/Qwen2.5-0.5B-Instruct", "Qwen2.5-0.5B-Instruct-Q4_K_M.gguf", "https://huggingface.co/bartowski/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/Qwen2.5-0.5B-Instruct-Q4_K_M.gguf", 0.5, 0.40, 0.9, 6.5),
+            new StudentBaseSpec("MICRO ENGLISH 360M (SmolLM2 -- Ultra-Fast Fluent English Baseline)", "HuggingFaceTB/SmolLM2-360M-Instruct", "SmolLM2-360M-Instruct-Q4_K_M.gguf", "https://huggingface.co/bartowski/SmolLM2-360M-Instruct-GGUF/resolve/main/SmolLM2-360M-Instruct-Q4_K_M.gguf", 0.36, 0.25, 0.55, 4.0),
+            new StudentBaseSpec("NANO 0.5B (Fast Fluent English QLoRA)", "Qwen/Qwen2.5-0.5B-Instruct", "Qwen2.5-0.5B-Instruct-Q4_K_M.gguf", "https://huggingface.co/bartowski/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/Qwen2.5-0.5B-Instruct-Q4_K_M.gguf", 0.5, 0.40, 0.9, 6.5),
             new StudentBaseSpec("SWIFT 1.5B (Fast Smart Student -- Recommended)", "Qwen/Qwen2.5-1.5B-Instruct", "Qwen2.5-1.5B-Instruct-Q4_K_M.gguf", "https://huggingface.co/bartowski/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/Qwen2.5-1.5B-Instruct-Q4_K_M.gguf", 1.5, 1.12, 1.8, 14.0),
             new StudentBaseSpec("QWEN3 1.7B (Next-Gen Compact Student)", "Qwen/Qwen3-1.7B", "Qwen_Qwen3-1.7B-Q4_K_M.gguf", "https://huggingface.co/bartowski/Qwen_Qwen3-1.7B-GGUF/resolve/main/Qwen_Qwen3-1.7B-Q4_K_M.gguf", 1.7, 1.28, 2.0, 15.5),
             new StudentBaseSpec("CORE 3B (Balanced Student -- RTX 3070 Sweet Spot)", "Qwen/Qwen2.5-3B-Instruct", "Qwen2.5-3B-Instruct-Q4_K_M.gguf", "https://huggingface.co/bartowski/Qwen2.5-3B-Instruct-GGUF/resolve/main/Qwen2.5-3B-Instruct-Q4_K_M.gguf", 3.0, 1.93, 3.2, 26.0),
@@ -81,7 +82,8 @@ namespace ACTU
             new GgufCatalogEntry("CODER (Engineering / 7B)", "Qwen 2.5 Coder 7B Instruct (Code Specialist)", "Qwen2.5-Coder-7B-Instruct-Q4_K_M.gguf", "https://huggingface.co/bartowski/Qwen2.5-Coder-7B-Instruct-GGUF/resolve/main/Qwen2.5-Coder-7B-Instruct-Q4_K_M.gguf", 4.68, 6, "Software engineering specialist."),
             new GgufCatalogEntry("QWEN3-4B (Compact / 4B)", "Qwen 3 4B (Fast Reasoning / 4GB VRAM)", "Qwen_Qwen3-4B-Q4_K_M.gguf", "https://huggingface.co/bartowski/Qwen_Qwen3-4B-GGUF/resolve/main/Qwen_Qwen3-4B-Q4_K_M.gguf", 2.50, 4, "Ultra-capable 4B model."),
             new GgufCatalogEntry("SWIFT (Haiku-Class / 3B)", "Llama 3.2 3B Instruct (Fast & Snappy)", "Llama-3.2-3B-Instruct-Q4_K_M.gguf", "https://huggingface.co/bartowski/Llama-3.2-3B-Instruct-GGUF/resolve/main/Llama-3.2-3B-Instruct-Q4_K_M.gguf", 2.02, 4, "Blazing fast (~100+ tok/s on RTX 3070)."),
-            new GgufCatalogEntry("NANO (Spark-Class / 1B)", "Llama 3.2 1B Instruct (Ultra-Light / Any PC)", "Llama-3.2-1B-Instruct-Q4_K_M.gguf", "https://huggingface.co/bartowski/Llama-3.2-1B-Instruct-GGUF/resolve/main/Llama-3.2-1B-Instruct-Q4_K_M.gguf", 0.81, 2, "Runs even on laptops or CPU-only PCs.")
+            new GgufCatalogEntry("NANO (Spark-Class / 1B)", "Llama 3.2 1B Instruct (Ultra-Light / Any PC)", "Llama-3.2-1B-Instruct-Q4_K_M.gguf", "https://huggingface.co/bartowski/Llama-3.2-1B-Instruct-GGUF/resolve/main/Llama-3.2-1B-Instruct-Q4_K_M.gguf", 0.81, 2, "Runs even on laptops or CPU-only PCs."),
+            new GgufCatalogEntry("MICRO (English 360M)", "SmolLM2 360M Instruct (Fluent English Micro Baseline)", "SmolLM2-360M-Instruct-Q4_K_M.gguf", "https://huggingface.co/bartowski/SmolLM2-360M-Instruct-GGUF/resolve/main/SmolLM2-360M-Instruct-Q4_K_M.gguf", 0.25, 1, "Instant fluent English micro baseline for rapid custom training.")
         };
 
         public static void InitDirs()

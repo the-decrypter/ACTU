@@ -24,10 +24,10 @@ namespace ACTU
             try
             {
                 ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072 | SecurityProtocolType.Tls;
-                ServicePointManager.DefaultConnectionLimit = 128;
+                ServicePointManager.DefaultConnectionLimit = 256;
                 ServicePointManager.Expect100Continue = false;
                 ServicePointManager.UseNagleAlgorithm = false;
-                ThreadPool.SetMinThreads(48, 48);
+                ThreadPool.SetMinThreads(128, 128);
             }
             catch { }
 

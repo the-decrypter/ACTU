@@ -64,7 +64,7 @@ namespace ACTU
         protected ComboBox rTeacher, rFilter;
         protected Slider rMaxItemsSlider, rMinutes, rCapMb, rAccSlider, rWorkersSlider;
         protected ComboBox rModeCombo;
-        protected CheckBox rAutoAcceptChk, rWeb, rWiki, rSo, rGh, rArxiv, rHn, rReddit, rDevTo, rWikibooks, rCrossref;
+        protected CheckBox rAutoAcceptChk, rUnlimitedChk, rWorldModeChk, rEnglishOnlyChk, rBulkStreamsChk, rWeb, rWiki, rWikiRand, rSimpleWiki, rSo, rGh, rArxiv, rHn, rReddit, rDevTo, rWikibooks, rCrossref, rBooks, rWikt;
         protected Button rStartBtn, rPauseBtn, rStopBtn, rVerifyNowBtn;
         protected TextBlock rsScraped, rsVer, rsSpeed, rsTimeRem, rsCapRem, rsDiskFree, rActivityLbl, rFolderLbl;
         protected Border rTimeOuter, rTimeFill, rCapOuter, rCapFill;
@@ -353,7 +353,7 @@ namespace ACTU
 
             AddNavGroup(navStack, "Create & Learn");
             NavTrainBadge = AddNavItem(navStack, "01", "Train New AI", "Teacher-to-Student Neural Trainer", "QLoRA");
-            NavResBadge   = AddNavItem(navStack, "02", "Knowledge Scraper", "10-Source Timed Knowledge Harvester (knowledge\\)", "0");
+            NavResBadge   = AddNavItem(navStack, "02", "Knowledge Scraper", "14-Source Omniscient English Knowledge Harvester (knowledge\\)", "0");
             AddNavItem(navStack, "03", "Workbench", "Chat, Tools & Code Sandbox Workbench", "^3");
             NavDsBadge    = AddNavItem(navStack, "04", "Dataset Studio", "Verified Neural Training Dataset Studio", "0");
 
@@ -366,7 +366,7 @@ namespace ACTU
             AddNavGroup(navStack, "System & Hardware");
             AddNavItem(navStack, "09", "Hardware", "Universal PC Specs & Skip-If-Installed Deps", "^9");
             AddNavItem(navStack, "10", "GPU Unlock", "Guided RTX / Ampere Tensor Unlock & USB", "RTX");
-            NavUpdBadge   = AddNavItem(navStack, "11", "Updates", "GitHub Releases Auto-Updater & Legacy Cleaner", "v4.2");
+            NavUpdBadge   = AddNavItem(navStack, "11", "Updates", "GitHub Releases Auto-Updater & Legacy Cleaner", "v4.4");
             AddNavGroup(navStack, "Pro Tools");
             NavApiBadge   = AddNavItem(navStack, "12", "Local API", "OpenAI-Compatible Local API Gateway", "OFF");
             AddNavItem(navStack, "13", "Agent Crew", "Multi-Agent Debate & Collaboration Studio", "CREW");
@@ -693,8 +693,9 @@ namespace ACTU
 
             tName = new TextBox { Text = "NovaUnit01" };
             tMode = new ComboBox();
-            tMode.Items.Add("Real Teacher-to-Student QLoRA (Exports Native GGUF LoRA)");
-            tMode.Items.Add("True From-Scratch Baby Transformer (0 Pretrained Weights)");
+            tMode.Items.Add("Fluent English Baseline + Real QLoRA Training (Recommended)");
+            tMode.Items.Add("Micro English Baseline (SmolLM2-360M) Fast Fine-Tune (Fluent English)");
+            tMode.Items.Add("Experimental Raw Random-Init Baby GPT (No Baseline -- Gibberish Risk)");
             tMode.SelectedIndex = 0;
             tMode.SelectionChanged += new SelectionChangedEventHandler(delegate(object s, SelectionChangedEventArgs e) { UpdateTrainingEstimate(); });
             left.Children.Add(WpfTheme.TwoCol(WpfTheme.Field("New AI Name (Trained Into Weights)", tName), WpfTheme.Field("Neural Training Mode", tMode), 10));
@@ -708,7 +709,7 @@ namespace ACTU
             tStudent = new ComboBox();
             for (int i = 0; i < LlamaEngine.StudentBases.Length; i++)
                 tStudent.Items.Add(LlamaEngine.StudentBases[i].TierLabel + " (" + LlamaEngine.StudentBases[i].SizeGb + " GB)");
-            tStudent.SelectedIndex = 1;
+            tStudent.SelectedIndex = 2;
             tStudent.SelectionChanged += new SelectionChangedEventHandler(delegate(object s, SelectionChangedEventArgs e) { UpdateTrainingEstimate(); });
             left.Children.Add(WpfTheme.TwoCol(WpfTheme.Field("Teacher AI (Researches & Teaches)", tTeacher), WpfTheme.Field("Student Base Size (Receives Weights)", tStudent), 10));
 
@@ -835,7 +836,7 @@ namespace ACTU
             tStopBtn = WpfTheme.Btn("STOP", "BanBtn"); tStopBtn.Padding = new Thickness(12, 10, 12, 10); tStopBtn.IsEnabled = false;
             tStopBtn.Click += new RoutedEventHandler(delegate(object s, RoutedEventArgs e) { ForgeEngine.StopTraining(); });
             Button goResBtn = WpfTheme.Btn("SCRAPE KNOWLEDGE (02)", "OkBtn"); goResBtn.Padding = new Thickness(10, 10, 10, 10);
-            goResBtn.Click += new RoutedEventHandler(delegate(object s, RoutedEventArgs e) { SwitchModule("02", "10-Source Timed Knowledge Harvester (knowledge\\)"); });
+            goResBtn.Click += new RoutedEventHandler(delegate(object s, RoutedEventArgs e) { SwitchModule("02", "14-Source Omniscient English Knowledge Harvester (knowledge\\)"); });
             Grid.SetColumn(tStartBtn, 0); Grid.SetColumn(tStopBtn, 2); Grid.SetColumn(goResBtn, 4);
             startRow.Children.Add(tStartBtn); startRow.Children.Add(tStopBtn); startRow.Children.Add(goResBtn);
             right.Children.Add(startRow);
@@ -978,11 +979,12 @@ namespace ACTU
         {
             ChildAiSpec sp = new ChildAiSpec();
             sp.Name = string.IsNullOrEmpty(tName.Text.Trim()) ? "NovaUnit01" : tName.Text.Trim();
-            sp.TrainingMode = (tMode.SelectedIndex == 1) ? "scratch" : "qlora";
+            sp.TrainingMode = (tMode.SelectedIndex == 2) ? "scratch" : (tMode.SelectedIndex == 1 ? "micro_english" : "qlora");
             GgufCatalogEntry tc = LlamaEngine.Catalog[Math.Max(0, tTeacher.SelectedIndex)];
             sp.TeacherGgufFile = tc.FileName; sp.TeacherGgufUrl = tc.DirectUrl;
-            StudentBaseSpec sb = LlamaEngine.StudentBases[Math.Max(0, tStudent.SelectedIndex)];
-            sp.TierLabel = sp.TrainingMode == "scratch" ? "FROM-SCRATCH BABY GPT" : sb.TierLabel;
+            int stuIdx = sp.TrainingMode == "micro_english" ? 0 : Math.Max(0, tStudent.SelectedIndex);
+            StudentBaseSpec sb = LlamaEngine.StudentBases[stuIdx];
+            sp.TierLabel = sp.TrainingMode == "scratch" ? "RAW EXPERIMENTAL BABY GPT" : sb.TierLabel;
             sp.StudentHfRepoId = sb.HfRepoId; sp.BaseGgufFile = sb.MatchingGgufFile; sp.BaseGgufUrl = sb.MatchingGgufUrl;
             sp.Purpose = tPurpose.Text.Trim();
             sp.DatasetSamples = (int)Math.Round(tSamples.Value);
@@ -1065,61 +1067,78 @@ namespace ACTU
             rFolderLbl.SetResourceReference(TextBlock.ForegroundProperty, "MutedBrush");
             left.Children.Add(rFolderLbl);
 
-            rDomain = new TextBox { Text = "coding and software engineering" };
-            left.Children.Add(WpfTheme.Field("What To Scrape (Broad Topic or Comma List)", rDomain));
+            rDomain = new TextBox { Text = "Everything in the World (Science, Coding, History, Hardware, Math, Language)" };
+            left.Children.Add(WpfTheme.Field("What To Scrape (Any Topic, Comma List, or 'Everything')", rDomain));
+
+            rWorldModeChk = new CheckBox { Content = "Omniscient Mode: Scrape Bits of EVERYTHING in the World (24 Domains)", IsChecked = true, Margin = new Thickness(0, 0, 0, 5) };
+            rEnglishOnlyChk = new CheckBox { Content = "Strict English Language Filter (Fluent English Only)", IsChecked = true, Margin = new Thickness(0, 0, 0, 5) };
+            rUnlimitedChk = new CheckBox { Content = "UNLIMITED Items Until Time Limit / Storage Cap", IsChecked = true, Margin = new Thickness(0, 0, 0, 6) };
+            rAutoAcceptChk = new CheckBox { Content = "Auto-Accept Valid Knowledge Into knowledge\\ & Dataset", IsChecked = true, Margin = new Thickness(0, 0, 0, 8) };
+            rAutoAcceptChk.Checked += new RoutedEventHandler(delegate(object s, RoutedEventArgs e) { ResearchEngine.AutoAcceptKnowledge = true; });
+            rAutoAcceptChk.Unchecked += new RoutedEventHandler(delegate(object s, RoutedEventArgs e) { ResearchEngine.AutoAcceptKnowledge = false; });
+            rBulkStreamsChk = new CheckBox { Content = "100-Row Bulk Streams (FineWeb-Edu, Wiki, Cosmopedia, OpenAlex -> 100+/sec!)", IsChecked = true, Margin = new Thickness(0, 0, 0, 5) };
+            left.Children.Add(rBulkStreamsChk); left.Children.Add(rWorldModeChk); left.Children.Add(rEnglishOnlyChk); left.Children.Add(rUnlimitedChk); left.Children.Add(rAutoAcceptChk);
 
             rTeacher = new ComboBox();
             for (int i = 0; i < LlamaEngine.Catalog.Length; i++)
                 rTeacher.Items.Add(LlamaEngine.Catalog[i].TierName + " -- " + LlamaEngine.Catalog[i].DisplayName);
             rTeacher.SelectedIndex = 2;
-            left.Children.Add(WpfTheme.Field("Fact-Checker / Verifier AI", rTeacher));
+            left.Children.Add(WpfTheme.Field("Verifier / Fact-Checker AI", rTeacher));
 
             rModeCombo = MakeCombo(new string[] {
-                "1. SCRAPE FAST -> THEN AI VERIFY TRUTH (Recommended)",
-                "2. TURBO AUTO-ACCEPT (Max Speed -- Skip AI Check)",
+                "1. HYPER-TURBO AUTO-ACCEPT (Fastest -- 48-Thread Unlimited)",
+                "2. SCRAPE FAST -> THEN AI CONFIRM TRUTH (2-Phase)",
                 "3. LIVE AI VERIFY WHILE SCRAPING"
             }, 0);
-            left.Children.Add(WpfTheme.Field("Scrape & Fact-Check Workflow", rModeCombo));
-
-            rAutoAcceptChk = new CheckBox { Content = "Auto-Accept Confirmed Knowledge Into knowledge\\ & Dataset", IsChecked = true, Margin = new Thickness(0, 2, 0, 8) };
-            rAutoAcceptChk.Checked += new RoutedEventHandler(delegate(object s, RoutedEventArgs e) { ResearchEngine.AutoAcceptKnowledge = true; });
-            rAutoAcceptChk.Unchecked += new RoutedEventHandler(delegate(object s, RoutedEventArgs e) { ResearchEngine.AutoAcceptKnowledge = false; });
-            left.Children.Add(rAutoAcceptChk);
+            left.Children.Add(WpfTheme.Field("Scrape & Fact-Check Mode", rModeCombo));
 
             TextBlock di, dm, dc, da, dw;
-            left.Children.Add(WpfTheme.SliderRow("How Many Items To Scrape (Target Count)", 10, 1000, 100, 10, " items", out rMaxItemsSlider, out di, delegate() { ResearchEngine.MaxItemsToScrape = (int)Math.Round(rMaxItemsSlider.Value); }));
-            left.Children.Add(WpfTheme.SliderRow("Parallel Scraper Workers (Higher = WAY Faster)", 2, 24, 12, 1, " threads", out rWorkersSlider, out dw, delegate() { ResearchEngine.ParallelWorkers = (int)Math.Round(rWorkersSlider.Value); }));
-            left.Children.Add(WpfTheme.SliderRow("Max Scrape Time Limit (Minutes)", 1, 180, 15, 1, " min", out rMinutes, out dm, null));
-            left.Children.Add(WpfTheme.SliderRow("Max Storage Cap (How Much It Can Scrape)", 50, 5000, 500, 50, " MB", out rCapMb, out dc, delegate() { ResearchEngine.MaxStorageCapMb = (int)Math.Round(rCapMb.Value); }));
+            left.Children.Add(WpfTheme.SliderRow("Manual Item Cap (Only Used If Unlimited Unchecked)", 25, 10000, 500, 25, " items", out rMaxItemsSlider, out di, delegate() { ResearchEngine.MaxItemsToScrape = (int)Math.Round(rMaxItemsSlider.Value); }));
+            rMaxItemsSlider.IsEnabled = false;
+            rUnlimitedChk.Checked += new RoutedEventHandler(delegate(object s, RoutedEventArgs e) { rMaxItemsSlider.IsEnabled = false; ResearchEngine.UnlimitedUntilTimeLimit = true; });
+            rUnlimitedChk.Unchecked += new RoutedEventHandler(delegate(object s, RoutedEventArgs e) { rMaxItemsSlider.IsEnabled = true; ResearchEngine.UnlimitedUntilTimeLimit = false; });
+
+            left.Children.Add(WpfTheme.SliderRow("Parallel Hyper-Workers (Up to 48 Threads!)", 4, 48, 24, 2, " threads", out rWorkersSlider, out dw, delegate() { ResearchEngine.ParallelWorkers = (int)Math.Round(rWorkersSlider.Value); }));
+            left.Children.Add(WpfTheme.SliderRow("Scrape Time Limit (Minutes -- Runs Full Duration)", 1, 360, 15, 1, " min", out rMinutes, out dm, null));
+            left.Children.Add(WpfTheme.SliderRow("Max Storage Cap (Up to 20,000 MB / 20 GB)", 100, 20000, 2000, 100, " MB", out rCapMb, out dc, delegate() { ResearchEngine.MaxStorageCapMb = (int)Math.Round(rCapMb.Value); }));
             left.Children.Add(WpfTheme.SliderRow("Min Accuracy Score (Below = Deep-Dive / Filter)", 50, 95, 75, 5, "%", out rAccSlider, out da, delegate() { ResearchEngine.MinAccuracyThreshold = (int)Math.Round(rAccSlider.Value); }));
 
-            left.Children.Add(WpfTheme.SectionHeader("10 Free External Knowledge Sources", null));
-            rWeb       = new CheckBox { Content = "Live Web Articles (DuckDuckGo + Full Page)", IsChecked = true, Margin = new Thickness(0, 0, 0, 5) };
-            rWiki      = new CheckBox { Content = "Wikipedia Full Articles (Ground Truth)", IsChecked = true, Margin = new Thickness(0, 0, 0, 5) };
-            rSo        = new CheckBox { Content = "Stack Overflow Top Accepted Answers", IsChecked = true, Margin = new Thickness(0, 0, 0, 5) };
-            rGh        = new CheckBox { Content = "GitHub Starred Repo READMEs & Docs", IsChecked = true, Margin = new Thickness(0, 0, 0, 5) };
-            rArxiv     = new CheckBox { Content = "arXiv Scientific Papers & Abstracts", IsChecked = true, Margin = new Thickness(0, 0, 0, 5) };
-            rHn        = new CheckBox { Content = "Hacker News Engineering Stories", IsChecked = true, Margin = new Thickness(0, 0, 0, 5) };
-            rReddit    = new CheckBox { Content = "Reddit Public Discussions & Fixes", IsChecked = true, Margin = new Thickness(0, 0, 0, 5) };
-            rDevTo     = new CheckBox { Content = "Dev.to Technical Tutorials & Guides", IsChecked = true, Margin = new Thickness(0, 0, 0, 5) };
-            rWikibooks = new CheckBox { Content = "Wikibooks Free Textbooks & Manuals", IsChecked = true, Margin = new Thickness(0, 0, 0, 5) };
-            rCrossref  = new CheckBox { Content = "Crossref Open Academic Abstracts", IsChecked = true, Margin = new Thickness(0, 0, 0, 10) };
-            left.Children.Add(rWeb); left.Children.Add(rWiki); left.Children.Add(rSo); left.Children.Add(rGh); left.Children.Add(rArxiv);
-            left.Children.Add(rHn); left.Children.Add(rReddit); left.Children.Add(rDevTo); left.Children.Add(rWikibooks); left.Children.Add(rCrossref);
+            left.Children.Add(WpfTheme.SectionHeader("14 Free English Knowledge Sources", null));
+            rWiki      = new CheckBox { Content = "Wikipedia Batch Search (15 Full Articles/Call)", IsChecked = true, Margin = new Thickness(0, 0, 0, 4) };
+            rWikiRand  = new CheckBox { Content = "Wikipedia Random World Firehose (20/Call)", IsChecked = true, Margin = new Thickness(0, 0, 0, 4) };
+            rSimpleWiki= new CheckBox { Content = "Simple English Wikipedia (Clear English Baseline)", IsChecked = true, Margin = new Thickness(0, 0, 0, 4) };
+            rWeb       = new CheckBox { Content = "Live Web Articles (DuckDuckGo + Full Page)", IsChecked = true, Margin = new Thickness(0, 0, 0, 4) };
+            rSo        = new CheckBox { Content = "Stack Overflow Top Accepted Answers", IsChecked = true, Margin = new Thickness(0, 0, 0, 4) };
+            rGh        = new CheckBox { Content = "GitHub Starred Repo READMEs & Docs", IsChecked = true, Margin = new Thickness(0, 0, 0, 4) };
+            rArxiv     = new CheckBox { Content = "arXiv Scientific Papers & Abstracts", IsChecked = true, Margin = new Thickness(0, 0, 0, 4) };
+            rHn        = new CheckBox { Content = "Hacker News Engineering Stories", IsChecked = true, Margin = new Thickness(0, 0, 0, 4) };
+            rReddit    = new CheckBox { Content = "Reddit Public Discussions & Fixes", IsChecked = true, Margin = new Thickness(0, 0, 0, 4) };
+            rDevTo     = new CheckBox { Content = "Dev.to Technical Tutorials & Guides", IsChecked = true, Margin = new Thickness(0, 0, 0, 4) };
+            rWikibooks = new CheckBox { Content = "Wikibooks Free English Textbooks", IsChecked = true, Margin = new Thickness(0, 0, 0, 4) };
+            rCrossref  = new CheckBox { Content = "Crossref Open Academic Abstracts", IsChecked = true, Margin = new Thickness(0, 0, 0, 4) };
+            rBooks     = new CheckBox { Content = "Project Gutenberg English Literature", IsChecked = true, Margin = new Thickness(0, 0, 0, 4) };
+            rWikt      = new CheckBox { Content = "Wiktionary English Definitions & Grammar", IsChecked = true, Margin = new Thickness(0, 0, 0, 10) };
+            left.Children.Add(rWiki); left.Children.Add(rWikiRand); left.Children.Add(rSimpleWiki); left.Children.Add(rWeb);
+            left.Children.Add(rSo); left.Children.Add(rGh); left.Children.Add(rArxiv); left.Children.Add(rHn);
+            left.Children.Add(rReddit); left.Children.Add(rDevTo); left.Children.Add(rWikibooks); left.Children.Add(rCrossref);
+            left.Children.Add(rBooks); left.Children.Add(rWikt);
 
-            rStartBtn = WpfTheme.Btn("START SCRAPE & AI TRUTH CHECK", "PrimaryBtn");
+            rStartBtn = WpfTheme.Btn("START 14-SOURCE HYPER-SCRAPE", "PrimaryBtn");
             rStartBtn.Padding = new Thickness(12, 10, 12, 10); rStartBtn.Margin = new Thickness(0, 0, 0, 8);
             rStartBtn.Click += new RoutedEventHandler(delegate(object s, RoutedEventArgs e)
             {
                 GgufCatalogEntry tc = LlamaEngine.Catalog[Math.Max(0, rTeacher.SelectedIndex)];
-                string modeKey = rModeCombo.SelectedIndex == 0 ? "scrape_then_verify" : (rModeCombo.SelectedIndex == 1 ? "turbo_auto" : "live_verify");
+                string modeKey = rModeCombo.SelectedIndex == 0 ? "turbo_auto" : (rModeCombo.SelectedIndex == 1 ? "scrape_then_verify" : "live_verify");
                 WasResearching = true;
                 ResearchEngine.StartTimedScrape(
-                    rDomain.Text, (int)Math.Round(rMaxItemsSlider.Value), (int)Math.Round(rMinutes.Value), (int)Math.Round(rCapMb.Value),
+                    rDomain.Text, (rUnlimitedChk.IsChecked == true), (int)Math.Round(rMaxItemsSlider.Value),
+                    (int)Math.Round(rMinutes.Value), (int)Math.Round(rCapMb.Value),
                     (int)Math.Round(rWorkersSlider.Value), modeKey, (rAutoAcceptChk.IsChecked == true),
-                    rWeb.IsChecked == true, rWiki.IsChecked == true, rSo.IsChecked == true, rGh.IsChecked == true,
-                    rArxiv.IsChecked == true, rHn.IsChecked == true, rReddit.IsChecked == true, rDevTo.IsChecked == true,
-                    rWikibooks.IsChecked == true, rCrossref.IsChecked == true,
+                    (rWorldModeChk.IsChecked == true), (rEnglishOnlyChk.IsChecked == true), (rBulkStreamsChk.IsChecked == true),
+                    rWeb.IsChecked == true, rWiki.IsChecked == true, rWikiRand.IsChecked == true, rSimpleWiki.IsChecked == true,
+                    rSo.IsChecked == true, rGh.IsChecked == true, rArxiv.IsChecked == true, rHn.IsChecked == true,
+                    rReddit.IsChecked == true, rDevTo.IsChecked == true, rWikibooks.IsChecked == true, rCrossref.IsChecked == true,
+                    rBooks.IsChecked == true, rWikt.IsChecked == true,
                     tc.FileName, tc.DirectUrl, 99);
                 RefreshResearchFeedUi(true);
             });
@@ -1181,7 +1200,7 @@ namespace ACTU
             for (int c = 0; c < 6; c++) statsGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             statsGrid.Children.Add(MakeStatCell6("SCRAPED SO FAR", "0 files (0 MB)", out rsScraped, 0, "InkBrush"));
             statsGrid.Children.Add(MakeStatCell6("VERIFIED KEPT", "0", out rsVer, 1, "OkBrush"));
-            statsGrid.Children.Add(MakeStatCell6("LIVE SPEED", "0 docs/m", out rsSpeed, 2, "WarnBrush"));
+            statsGrid.Children.Add(MakeStatCell6("LIVE SPEED", "0 /sec", out rsSpeed, 2, "WarnBrush"));
             statsGrid.Children.Add(MakeStatCell6("TIME REMAINING", "--", out rsTimeRem, 3, "SignalBrush"));
             statsGrid.Children.Add(MakeStatCell6("CAP REMAINING", "500 MB", out rsCapRem, 4, "InfoBrush"));
             statsGrid.Children.Add(MakeStatCell6("DRIVE FREE", "-- GB", out rsDiskFree, 5, "MutedBrush"));
@@ -1245,7 +1264,7 @@ namespace ACTU
             bool paused = (bool)snap["paused"];
             int harv = (int)snap["harvested"];
             int ver = (int)snap["verified"];
-            double dpm = Convert.ToDouble(snap["docs_per_min"]);
+            double dps = Convert.ToDouble(snap["docs_per_sec"]);
             double kbps = Convert.ToDouble(snap["kb_per_sec"]);
             int savedFiles = (int)snap["saved_files"];
             double usedMb = Convert.ToDouble(snap["used_mb"]);
@@ -1262,10 +1281,10 @@ namespace ACTU
 
             rsScraped.Text = phase == "AI_VERIFYING"
                 ? ("AI Check " + vDone + "/" + vTot)
-                : (savedFiles + " files (" + usedMb.ToString("F2", CultureInfo.InvariantCulture) + " MB)");
+                : (harv + " docs (" + usedMb.ToString("F1", CultureInfo.InvariantCulture) + " MB)");
             rsVer.Text = ver + " (+" + snap["pending"] + " pend)";
-            rsSpeed.Text = dpm.ToString("F0", CultureInfo.InvariantCulture) + "/m (" + kbps.ToString("F0", CultureInfo.InvariantCulture) + " KB/s)";
-            rsTimeRem.Text = running ? (phase == "AI_VERIFYING" ? "PHASE 2 AI" : Theme.FormatSeconds(remSec)) : (maxIt + " items / " + ResearchEngine.ScrapeMinutesBudget + "m");
+            rsSpeed.Text = dps.ToString("F1", CultureInfo.InvariantCulture) + "/sec (" + (kbps >= 1024 ? ((kbps / 1024.0).ToString("F2", CultureInfo.InvariantCulture) + " MB/s") : (kbps.ToString("F0", CultureInfo.InvariantCulture) + " KB/s")) + ")";
+            rsTimeRem.Text = running ? (phase == "AI_VERIFYING" ? "PHASE 2 AI" : Theme.FormatSeconds(remSec)) : ((ResearchEngine.UnlimitedUntilTimeLimit ? "UNLIMITED" : (maxIt + " items")) + " / " + ResearchEngine.ScrapeMinutesBudget + "m");
             rsCapRem.Text = remMb.ToString("F1", CultureInfo.InvariantCulture) + " MB left";
             rsDiskFree.Text = freeGb.ToString("F1", CultureInfo.InvariantCulture) + " GB";
             WpfTheme.SetMeterPercent(rTimeOuter, rTimeFill, progPct);
