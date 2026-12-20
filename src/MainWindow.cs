@@ -366,7 +366,7 @@ namespace ACTU
             AddNavGroup(navStack, "System & Hardware");
             AddNavItem(navStack, "09", "Hardware", "Universal PC Specs & Skip-If-Installed Deps", "^9");
             AddNavItem(navStack, "10", "GPU Unlock", "Guided RTX / Ampere Tensor Unlock & USB", "RTX");
-            NavUpdBadge   = AddNavItem(navStack, "11", "Updates", "GitHub Releases Auto-Updater & Legacy Cleaner", "v5.5.0");
+            NavUpdBadge   = AddNavItem(navStack, "11", "Updates", "GitHub Releases Auto-Updater & Legacy Cleaner", "v5.6.0");
             AddNavGroup(navStack, "Pro Tools");
             NavApiBadge   = AddNavItem(navStack, "12", "Local API", "OpenAI-Compatible Local API Gateway", "OFF");
             AddNavItem(navStack, "13", "Agent Crew", "Multi-Agent Debate & Collaboration Studio", "CREW");

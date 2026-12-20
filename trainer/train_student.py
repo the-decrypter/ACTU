@@ -1,9 +1,14 @@
 #!/usr/bin/env python3
 """
-ACTU v5.0.1 - Bulletproof Real Local Neural Weight Trainer
-Fixes transformers 5.x tokenizer crashes (auto-installs tiktoken/sentencepiece/protobuf/blobfile
-+ 3-tier PreTrainedTokenizerFast fallback), auto-detects LoRA target_modules across SmolLM2/Qwen/Phi-4/Llama,
-interleaves identity & teacher pairs with scraped knowledge, and exports native GGUF LoRA weights.
+ACTU v5.6.0 - Production Local Neural Weight Trainer (Windows + CUDA RTX 3070/40xx/50xx)
+Features:
+  - Auto-heals trainer-venv (tiktoken, sentencepiece, protobuf, blobfile, gguf, pyyaml)
+  - 3-tier bulletproof tokenizer loader (works on transformers 4.x and 5.x)
+  - Assistant-Only Loss Masking (-100 on prompt tokens so weights learn answers, not system prompts)
+  - PagedAdamW8bit for 4-bit QLoRA (75% lower optimizer VRAM on 8GB GPUs) + Fused AdamW for micro bf16
+  - Cosine LR schedule with 10% warmup + TF32 Ampere Tensor Core acceleration
+  - Downloads BOTH convert_lora_to_gguf.py AND convert_hf_to_gguf.py from ggml-org/llama.cpp
+  - Verifies the exported <Agent>-lora.gguf header before finishing
 """
 import argparse
 import json
@@ -22,13 +27,14 @@ def emit(phase, step, total, loss, eta_sec, msg=""):
 
 
 def ensure_runtime_packages():
-    """Auto-heals existing trainer-venv by installing tiktoken/sentencepiece/protobuf/blobfile if missing."""
+    """Auto-heals trainer-venv by installing any missing tokenizer or GGUF export packages."""
     checks = [
         ("tiktoken", "tiktoken"),
         ("sentencepiece", "sentencepiece"),
         ("google.protobuf", "protobuf"),
         ("blobfile", "blobfile"),
         ("gguf", "gguf"),
+        ("yaml", "pyyaml"),
     ]
     missing = []
     for mod, pkg in checks:
@@ -37,20 +43,20 @@ def ensure_runtime_packages():
         except Exception:
             missing.append(pkg)
     if missing:
-        print(f"[TRAINER] Auto-installing missing tokenizer/export packages: {', '.join(missing)}...", flush=True)
+        print(f"[TRAINER] Auto-installing missing tokenizer/GGUF packages: {', '.join(missing)}...", flush=True)
         res = subprocess.run([sys.executable, "-m", "pip", "install", "--quiet"] + missing, capture_output=True, text=True)
         if res.returncode != 0:
-            print(f"[TRAINER] pip warning: {res.stderr[-400:]}", flush=True)
+            print(f"[TRAINER] pip note: {res.stderr[-400:]}", flush=True)
         else:
-            print("[TRAINER] Tokenizer & GGUF export dependencies verified.", flush=True)
+            print("[TRAINER] All tokenizer & GGUF export dependencies verified.", flush=True)
 
 
 def load_tokenizer_safe(model_id):
-    """3-tier bulletproof tokenizer loader compatible with transformers 4.x and 5.x."""
+    """3-tier bulletproof tokenizer loader immune to transformers 5.x fast-conversion crashes."""
     from transformers import AutoTokenizer, PreTrainedTokenizerFast
     from huggingface_hub import hf_hub_download
 
-    # Tier 1: Standard AutoTokenizer (fast)
+    # Tier 1: Standard AutoTokenizer
     try:
         tok = AutoTokenizer.from_pretrained(model_id, trust_remote_code=True)
         if tok.pad_token is None:
@@ -59,10 +65,10 @@ def load_tokenizer_safe(model_id):
     except Exception as e1:
         print(f"[TRAINER] AutoTokenizer fast path note ({e1}); trying direct tokenizer.json loader...", flush=True)
 
-    # Tier 2: Direct tokenizer.json -> PreTrainedTokenizerFast (immune to transformers 5.x slow->fast converter bug!)
+    # Tier 2: Direct tokenizer.json -> PreTrainedTokenizerFast
     try:
         tok_json = hf_hub_download(repo_id=model_id, filename="tokenizer.json")
-        cfg_json = None
+        cfg_json = {}
         try:
             cfg_path = hf_hub_download(repo_id=model_id, filename="tokenizer_config.json")
             with open(cfg_path, "r", encoding="utf-8") as cf:
@@ -76,13 +82,12 @@ def load_tokenizer_safe(model_id):
             return val if isinstance(val, str) else None
 
         kwargs = {"tokenizer_file": tok_json}
-        if cfg_json:
-            for k in ("bos_token", "eos_token", "unk_token", "pad_token"):
-                v = _tok_str(cfg_json.get(k))
-                if v:
-                    kwargs[k] = v
-            if cfg_json.get("chat_template"):
-                kwargs["chat_template"] = cfg_json["chat_template"]
+        for k in ("bos_token", "eos_token", "unk_token", "pad_token"):
+            v = _tok_str(cfg_json.get(k))
+            if v:
+                kwargs[k] = v
+        if cfg_json.get("chat_template"):
+            kwargs["chat_template"] = cfg_json["chat_template"]
 
         tok = PreTrainedTokenizerFast(**kwargs)
         if tok.eos_token is None:
@@ -95,7 +100,7 @@ def load_tokenizer_safe(model_id):
         print(f"[TRAINER] Loaded tokenizer cleanly via direct tokenizer.json ({model_id}).", flush=True)
         return tok
     except Exception as e2:
-        print(f"[TRAINER] Direct tokenizer.json fallback note ({e2}); trying slow tokenizer...", flush=True)
+        print(f"[TRAINER] Direct tokenizer.json note ({e2}); trying slow tokenizer...", flush=True)
 
     # Tier 3: Slow tokenizer fallback
     tok = AutoTokenizer.from_pretrained(model_id, use_fast=False, trust_remote_code=True)
@@ -105,7 +110,7 @@ def load_tokenizer_safe(model_id):
 
 
 def detect_lora_target_modules(model, mode):
-    """Automatically discovers valid linear projection layers across SmolLM2, Qwen2.5, Qwen3, Phi-4-mini, Llama-3."""
+    """Auto-discovers valid linear projection layers across SmolLM2, Qwen2.5, Qwen3, Phi-4-mini, Llama-3."""
     attn_cands = {"q_proj", "k_proj", "v_proj", "o_proj", "qkv_proj"}
     mlp_cands = {"gate_proj", "up_proj", "down_proj", "gate_up_proj"}
     wanted = attn_cands if mode == "attn" else (attn_cands | mlp_cands)
@@ -115,9 +120,7 @@ def detect_lora_target_modules(model, mode):
         leaf = name.split(".")[-1]
         if leaf in wanted:
             found.add(leaf)
-    if found:
-        return sorted(found)
-    return ["q_proj", "k_proj", "v_proj", "o_proj"]
+    return sorted(found) if found else ["q_proj", "k_proj", "v_proj", "o_proj"]
 
 
 def load_jsonl(path):
@@ -136,19 +139,21 @@ def load_jsonl(path):
     return rows
 
 
-def ensure_convert_script():
+def ensure_llama_cpp_converters():
+    """Downloads BOTH convert_lora_to_gguf.py AND its required sibling convert_hf_to_gguf.py!"""
     cache_dir = os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")), "ACTU", "trainer-cache")
     os.makedirs(cache_dir, exist_ok=True)
-    script_path = os.path.join(cache_dir, "convert_lora_to_gguf.py")
-    if not os.path.exists(script_path) or os.path.getsize(script_path) < 2000:
-        print("[EXPORT] Downloading latest official ggml-org/llama.cpp convert_lora_to_gguf.py...", flush=True)
-        url = "https://raw.githubusercontent.com/ggml-org/llama.cpp/master/convert_lora_to_gguf.py"
-        urllib.request.urlretrieve(url, script_path)
-    return script_path
+    base_raw = "https://raw.githubusercontent.com/ggml-org/llama.cpp/master/"
+    for fn in ("convert_hf_to_gguf.py", "convert_lora_to_gguf.py"):
+        dest = os.path.join(cache_dir, fn)
+        if not os.path.exists(dest) or os.path.getsize(dest) < 4000:
+            print(f"[EXPORT] Downloading official ggml-org/llama.cpp {fn}...", flush=True)
+            urllib.request.urlretrieve(base_raw + fn, dest)
+    return cache_dir, os.path.join(cache_dir, "convert_lora_to_gguf.py")
 
 
 def build_interleaved_curriculum(rows):
-    """Keeps identity + teacher anchor pairs at the front and interleaves them with scraped knowledge."""
+    """Keeps identity + teacher anchor pairs interleaved throughout so even short runs learn both identity & knowledge."""
     if len(rows) <= 60:
         return rows
     anchors = rows[:60]
@@ -159,7 +164,6 @@ def build_interleaved_curriculum(rows):
     else:
         random.shuffle(pool)
 
-    # Interleave: 1 anchor every 3 scraped pairs so even a short 60-step run learns BOTH identity AND knowledge!
     mixed = []
     ai, pi = 0, 0
     while ai < len(anchors) or pi < len(pool):
@@ -171,6 +175,40 @@ def build_interleaved_curriculum(rows):
                 mixed.append(pool[pi])
                 pi += 1
     return mixed
+
+
+def build_masked_sample(tokenizer, system_prompt, instruction, output, max_seq_len):
+    """
+    Tokenizes a chat pair and masks system+user prompt tokens with -100 in labels
+    so gradient backpropagation ONLY trains on the Assistant's English answer!
+    """
+    import torch
+
+    prompt_msgs = [
+        {"role": "system", "content": system_prompt},
+        {"role": "user", "content": instruction},
+    ]
+    full_msgs = prompt_msgs + [{"role": "assistant", "content": output}]
+
+    try:
+        prompt_txt = tokenizer.apply_chat_template(prompt_msgs, tokenize=False, add_generation_prompt=True)
+        full_txt = tokenizer.apply_chat_template(full_msgs, tokenize=False, add_generation_prompt=False)
+    except Exception:
+        prompt_txt = f"System: {system_prompt}\nUser: {instruction}\nAssistant: "
+        full_txt = f"{prompt_txt}{output}{tokenizer.eos_token or ''}"
+
+    p_ids = tokenizer(prompt_txt, truncation=True, max_length=max_seq_len, add_special_tokens=False)["input_ids"]
+    f_enc = tokenizer(full_txt, truncation=True, max_length=max_seq_len, return_tensors="pt")
+    input_ids = f_enc["input_ids"]
+    seq_len = input_ids.shape[1]
+    if seq_len < 6:
+        return None
+
+    labels = input_ids.clone()
+    mask_len = min(len(p_ids), seq_len - 2)
+    if mask_len > 0:
+        labels[:, :mask_len] = -100
+    return input_ids, labels
 
 
 def run_qlora_training(args):
@@ -193,20 +231,23 @@ def run_qlora_training(args):
     if len(rows) < 2:
         raise RuntimeError("Dataset has fewer than 2 valid Q&A pairs.")
     rows = build_interleaved_curriculum(rows)
-    print(f"[TRAINER] Prepared {len(rows)} interleaved English training examples (Identity + Teacher + Scraped Knowledge).", flush=True)
+    print(f"[TRAINER] Prepared {len(rows)} interleaved English examples (Assistant-Only Loss Masking ON).", flush=True)
 
     emit("LOADING_BASE", 0, 1, 0.0, 45, f"Loading Student weights & tokenizer: {args.base_model_id}")
     tokenizer = load_tokenizer_safe(args.base_model_id)
 
     is_micro = ("360m" in args.base_model_id.lower()) or ("0.5b" in args.base_model_id.lower())
+    used_4bit = False
     model = None
+    compute_dtype = torch.bfloat16 if (device == "cuda" and torch.cuda.is_bf16_supported()) else torch.float16
+
     if device == "cuda" and not is_micro:
         try:
             bnb_cfg = BitsAndBytesConfig(
                 load_in_4bit=True,
                 bnb_4bit_quant_type="nf4",
                 bnb_4bit_use_double_quant=True,
-                bnb_4bit_compute_dtype=torch.float16,
+                bnb_4bit_compute_dtype=compute_dtype,
             )
             model = AutoModelForCausalLM.from_pretrained(
                 args.base_model_id,
@@ -215,16 +256,16 @@ def run_qlora_training(args):
                 trust_remote_code=True,
             )
             model = prepare_model_for_kbit_training(model, use_gradient_checkpointing=True)
+            used_4bit = True
         except Exception as e_bnb:
-            print(f"[TRAINER] 4-bit load note ({e_bnb}); falling back to FP16 GPU LoRA...", flush=True)
+            print(f"[TRAINER] 4-bit QLoRA note ({e_bnb}); falling back to native GPU {compute_dtype} LoRA...", flush=True)
             model = None
 
     if model is None and device == "cuda":
-        dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
-        print(f"[TRAINER] Loading {args.base_model_id} in native GPU {dtype} (ultra-fast micro/LoRA mode)...", flush=True)
+        print(f"[TRAINER] Loading {args.base_model_id} in native GPU {compute_dtype}...", flush=True)
         model = AutoModelForCausalLM.from_pretrained(
             args.base_model_id,
-            torch_dtype=dtype,
+            torch_dtype=compute_dtype,
             device_map="auto",
             trust_remote_code=True,
         )
@@ -263,24 +304,28 @@ def run_qlora_training(args):
 
     samples = []
     for r in rows:
-        msgs = [
-            {"role": "system", "content": args.system_prompt},
-            {"role": "user", "content": r["instruction"]},
-            {"role": "assistant", "content": r["output"]},
-        ]
-        try:
-            text = tokenizer.apply_chat_template(msgs, tokenize=False, add_generation_prompt=False)
-        except Exception:
-            text = f"System: {args.system_prompt}\nUser: {r['instruction']}\nAssistant: {r['output']}{tokenizer.eos_token or ''}"
-        enc = tokenizer(text, truncation=True, max_length=args.max_seq_len, return_tensors="pt")
-        if enc["input_ids"].shape[1] >= 4:
-            samples.append(enc["input_ids"])
+        item = build_masked_sample(tokenizer, args.system_prompt, r["instruction"], r["output"], args.max_seq_len)
+        if item is not None:
+            samples.append(item)
+    if len(samples) < 2:
+        raise RuntimeError("Fewer than 2 tokenized samples survived max_seq_len filtering.")
 
     trainable_params = [p for p in model.parameters() if p.requires_grad]
-    try:
-        optimizer = torch.optim.AdamW(trainable_params, lr=args.learning_rate, weight_decay=0.01, fused=(device == "cuda"))
-    except Exception:
-        optimizer = torch.optim.AdamW(trainable_params, lr=args.learning_rate, weight_decay=0.01)
+    optimizer = None
+    opt_name = "AdamW"
+    if device == "cuda" and used_4bit:
+        try:
+            import bitsandbytes as bnb
+            optimizer = bnb.optim.PagedAdamW8bit(trainable_params, lr=args.learning_rate, weight_decay=0.01)
+            opt_name = "PagedAdamW8bit (75% less VRAM)"
+        except Exception:
+            optimizer = None
+    if optimizer is None:
+        try:
+            optimizer = torch.optim.AdamW(trainable_params, lr=args.learning_rate, weight_decay=0.01, fused=(device == "cuda"))
+            opt_name = "Fused CUDA AdamW" if device == "cuda" else "AdamW"
+        except Exception:
+            optimizer = torch.optim.AdamW(trainable_params, lr=args.learning_rate, weight_decay=0.01)
 
     grad_accum = max(1, args.grad_accum)
     total_examples = len(samples) * args.epochs
@@ -295,7 +340,8 @@ def run_qlora_training(args):
         prog = float(cur_step - warmup_steps) / float(max(1, total_steps - warmup_steps))
         return max(0.08, 0.5 * (1.0 + math.cos(math.pi * min(1.0, prog))))
     scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, lr_lambda)
-    print(f"[TRAINER] Starting REAL backpropagation: {total_steps} steps (Fused CUDA AdamW + Cosine Warmup LR={args.learning_rate})...", flush=True)
+
+    print(f"[TRAINER] Starting REAL backpropagation: {total_steps} steps ({opt_name}, Cosine Warmup LR={args.learning_rate})...", flush=True)
     start_t = time.time()
     step = 0
     running_loss = 0.0
@@ -303,18 +349,19 @@ def run_qlora_training(args):
     optimizer.zero_grad()
 
     for epoch in range(args.epochs):
-        for idx, input_ids in enumerate(samples):
+        for idx, (input_ids, labels) in enumerate(samples):
             if step >= total_steps:
                 break
             input_ids = input_ids.to(model.device)
-            outputs = model(input_ids=input_ids, labels=input_ids)
+            labels = labels.to(model.device)
+            outputs = model(input_ids=input_ids, labels=labels)
             loss = outputs.loss / grad_accum
             loss.backward()
             running_loss += float(outputs.loss.item())
             accum_count += 1
 
             if accum_count >= grad_accum or (epoch == args.epochs - 1 and idx == len(samples) - 1):
-                torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+                torch.nn.utils.clip_grad_norm_(trainable_params, 1.0)
                 optimizer.step()
                 scheduler.step()
                 optimizer.zero_grad()
@@ -345,7 +392,7 @@ def run_qlora_training(args):
         torch.cuda.empty_cache()
 
     emit("CONVERTING_GGUF", total_steps, total_steps, 0.0, 20, "Converting trained LoRA weights to native GGUF...")
-    conv_py = ensure_convert_script()
+    cache_dir, conv_py = ensure_llama_cpp_converters()
     gguf_out = os.path.join(args.output_dir, f"{args.agent_name}-lora.gguf")
     cmd = [
         sys.executable, conv_py, peft_dir,
@@ -353,13 +400,23 @@ def run_qlora_training(args):
         "--outfile", gguf_out,
         "--outtype", "f16",
     ]
+    env = os.environ.copy()
+    env["PYTHONPATH"] = cache_dir + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
     print(f"[EXPORT] Running: {' '.join(cmd)}", flush=True)
-    res = subprocess.run(cmd, capture_output=True, text=True)
+    res = subprocess.run(cmd, capture_output=True, text=True, cwd=cache_dir, env=env)
     if res.stdout:
         print(res.stdout[-1500:], flush=True)
     if res.returncode != 0:
-        print(res.stderr[-1500:], flush=True)
+        print(res.stderr[-2000:], flush=True)
         raise RuntimeError(f"convert_lora_to_gguf.py failed with code {res.returncode}")
+
+    # Verify exported GGUF header magic bytes before reporting DONE
+    if not os.path.exists(gguf_out) or os.path.getsize(gguf_out) < 1024:
+        raise RuntimeError(f"Exported LoRA GGUF missing or empty: {gguf_out}")
+    with open(gguf_out, "rb") as gf:
+        if gf.read(4) != b"GGUF":
+            raise RuntimeError(f"Exported file does not have a valid GGUF header: {gguf_out}")
+    print(f"[EXPORT] Verified valid GGUF LoRA ({os.path.getsize(gguf_out) / (1024*1024):.2f} MB): {gguf_out}", flush=True)
 
     emit("DONE", total_steps, total_steps, 0.0, 0, f"REAL TRAINED WEIGHTS READY: {gguf_out}")
     print(f"LORA_GGUF_OUTPUT={gguf_out}", flush=True)

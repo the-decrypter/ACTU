@@ -323,7 +323,7 @@ namespace ACTU
 
         public static bool EnsureTrainerVenv(HardwareProfile hp, Action<string> log)
         {
-            string readyFlag = Path.Combine(VenvDir, ".actu_trainer_v52_ready");
+            string readyFlag = Path.Combine(VenvDir, ".actu_trainer_v56_ready");
             string venvPy = GetTrainerPythonExe();
             if (File.Exists(readyFlag) && !string.IsNullOrEmpty(venvPy))
             {
@@ -383,7 +383,7 @@ namespace ACTU
 
             log("  Verifying transformers, peft, bitsandbytes, accelerate, safetensors, gguf, sentencepiece, tiktoken, protobuf, blobfile...");
             int rc = HardwareEngine.RunProcessStreaming(venvPy,
-                "-m pip install --quiet transformers peft bitsandbytes accelerate safetensors gguf sentencepiece tiktoken protobuf blobfile huggingface_hub", log);
+                "-m pip install --quiet transformers peft bitsandbytes accelerate safetensors gguf sentencepiece tiktoken protobuf blobfile pyyaml huggingface_hub", log);
 
             if (rc == 0)
             {
