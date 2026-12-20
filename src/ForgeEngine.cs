@@ -578,11 +578,15 @@ namespace ACTU
             }
 
             string studentGgufPath = Path.Combine(LlamaEngine.GgufDir, spec.BaseGgufFile);
-            if (spec.TrainingMode != "scratch" && !File.Exists(studentGgufPath) && !string.IsNullOrEmpty(spec.BaseGgufUrl))
+            if (mode == "qlora" && !File.Exists(studentGgufPath))
             {
                 send("DOWNLOAD_STUDENT", 18, 0, 1, 0, initialEst.TotalSeconds, "Downloading matching Student GGUF base (" + spec.BaseGgufFile + ")...");
-                LlamaEngine.DownloadGgufFile(spec.BaseGgufUrl, spec.BaseGgufFile,
-                    delegate(int p, string m) { if (p % 15 == 0 || p == 100) send("DOWNLOAD_STUDENT", 18 + (p / 15), 0, 1, 0, initialEst.TotalSeconds, m); });
+                if (string.IsNullOrEmpty(spec.BaseGgufUrl) || !LlamaEngine.DownloadGgufFile(spec.BaseGgufUrl, spec.BaseGgufFile,
+                    delegate(int p, string m) { if (p % 15 == 0 || p == 100) send("DOWNLOAD_STUDENT", 18 + (p / 15), 0, 1, 0, initialEst.TotalSeconds, m); }))
+                {
+                    send("ERROR", 0, 0, 1, 0, 0, "[ERROR] Could not get the matching Student GGUF base required by Workbench: " + spec.BaseGgufFile);
+                    return false;
+                }
             }
 
             // STAGE 2: Scrape extra quick web topics/URLs/local folders

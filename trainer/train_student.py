@@ -241,7 +241,7 @@ def run_qlora_training(args):
         print(f"[TRAINER] Loading {args.base_model_id} in native GPU {compute_dtype}...", flush=True)
         model = AutoModelForCausalLM.from_pretrained(
             args.base_model_id,
-            torch_dtype=compute_dtype,
+            dtype=compute_dtype,
             device_map="auto",
             use_safetensors=True,
         )
@@ -253,7 +253,7 @@ def run_qlora_training(args):
         print("[TRAINER] CUDA not active -- training in CPU float32 LoRA mode.", flush=True)
         model = AutoModelForCausalLM.from_pretrained(
             args.base_model_id,
-            torch_dtype=torch.float32,
+            dtype=torch.float32,
             use_safetensors=True,
         )
 
