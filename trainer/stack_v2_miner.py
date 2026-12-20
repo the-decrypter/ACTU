@@ -51,7 +51,7 @@ def eligible(row):
         and re.fullmatch(r"[0-9a-f]{40,64}", row["blob_id"] or "") is not None
     )
 
-def completion(row, code, language):
+def completion(code, language):
     if "\x00" in code:
         return None
     lines = code.splitlines()
@@ -70,17 +70,45 @@ def completion(row, code, language):
         continuation += line + "\n"
     if len(prefix.strip()) < 35 or len(continuation.strip()) < 35:
         return None
-    licenses = set(row["detected_licenses"] or [])
-    if row["gha_license_id"]:
-        licenses.add(row["gha_license_id"])
     return {
         "instruction": f"Continue this {language.replace('_', ' ')} code. Return only the next lines.\n\n{prefix}",
         "output": continuation.rstrip("\n"),
-        "source": f"https://github.com/{row['repo_name']}/blob/{row['revision_id']}/{row['path']}",
-        "license": ", ".join(sorted(licenses)),
-        "stack_blob_id": row["blob_id"],
-        "dataset": REPO,
     }
+
+def local_examples(root, languages, keywords):
+    extensions = {".py": "Python", ".js": "JavaScript", ".jsx": "JavaScript", ".ts": "TypeScript",
+                  ".tsx": "TypeScript", ".cs": "C-Sharp", ".ps1": "PowerShell", ".sql": "SQL",
+                  ".rs": "Rust", ".go": "Go"}
+    excluded = {"node_modules", "vendor", "bin", "obj", "build", "dist", "packages", "__pycache__", "venv"}
+    seen = set()
+    for folder, dirs, files in os.walk(root):
+        parent = Path(folder)
+        dirs[:] = sorted(name for name in dirs if not name.startswith(".") and name.casefold() not in excluded
+                         and not (parent / name).is_symlink() and not (parent / name).is_junction())
+        for filename in sorted(files):
+            path = parent / filename
+            language = extensions.get(path.suffix.lower())
+            if language not in languages or filename.startswith(".") or path.is_symlink():
+                continue
+            try:
+                if not path.is_file():
+                    continue
+                with path.open("rb") as source:
+                    data = source.read(MAX_SOURCE + 1)
+                if len(data) < 120 or len(data) > MAX_SOURCE or data in seen:
+                    continue
+                code = data.decode("utf-8-sig")
+            except (OSError, UnicodeError):
+                continue
+            relative = path.relative_to(root).as_posix()
+            if keywords and not any(term in (relative + "\n" + code).casefold() for term in keywords):
+                continue
+            pair = completion(code, language)
+            if pair:
+                seen.add(data)
+                pair.update(source=relative, dataset="local-source")
+                yield pair
+
 
 def mine_language(rows, fetch, language, keywords, seen, repo_counts, max_fetches):
     fetched = 0
@@ -96,9 +124,16 @@ def mine_language(rows, fetch, language, keywords, seen, repo_counts, max_fetche
         haystack = (row["path"] + "\n" + code).casefold()
         if not code or (keywords and not any(term in haystack for term in keywords)):
             continue
-        pair = completion(row, code, language)
+        pair = completion(code, language)
         if pair:
             repo_counts[repo] += 1
+            licenses = set(row["detected_licenses"] or [])
+            if row["gha_license_id"]:
+                licenses.add(row["gha_license_id"])
+            pair.update(
+                source=f"https://github.com/{row['repo_name']}/blob/{row['revision_id']}/{row['path']}",
+                license=", ".join(sorted(licenses)), stack_blob_id=row["blob_id"], dataset=REPO,
+            )
             yield pair
 
 def mix(curriculum, general):
@@ -121,6 +156,7 @@ def main():
     parser.add_argument("--languages", default="Python,JavaScript,TypeScript,C-Sharp,PowerShell,SQL")
     parser.add_argument("--topics", default="", help="Comma-separated terms matched in file paths or source text")
     parser.add_argument("--count", type=int, default=240, help="Maximum mined coding examples")
+    parser.add_argument("--local-root", type=Path, help="Mine a local source folder without network credentials")
     parser.add_argument("--general", type=Path, default=Path(__file__).with_name("research_starter.jsonl"))
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()
@@ -132,29 +168,38 @@ def main():
     if args.general.resolve() == args.output.resolve():
         parser.error("The general examples and output must be different files.")
 
-    try:
-        import boto3
-        from huggingface_hub import HfFileSystem
-        import pyarrow.parquet
-    except ImportError:
-        parser.exit(2, "Stack v2 optional packages are required. Install boto3 and pyarrow in the ACTU trainer environment.\n")
-
     keywords = [part.strip().casefold() for part in args.topics.split(",") if part.strip()]
-    fs = HfFileSystem()
-    s3 = boto3.client("s3")
-    seen = set()
-    repo_counts = Counter()
     temporary = None
     try:
         streams = []
-        for language in languages:
-            folder = f"datasets/{REPO}/data/{language}"
-            files = sorted(fs.glob(folder + "/*.parquet"))
-            if not files:
-                raise RuntimeError(f"No Stack v2 Parquet shards found for {language}.")
-            rows = islice(candidates(files, fs), max(4000, args.count * 24))
-            streams.append(mine_language(rows, lambda row: source_text(s3, row), language, keywords,
-                                         seen, repo_counts, max(300, args.count * 6)))
+        if args.local_root:
+            if not args.local_root.is_dir():
+                parser.error("Choose an existing source folder.")
+            streams.append(local_examples(args.local_root.resolve(), languages, keywords))
+        else:
+            try:
+                import boto3
+                from huggingface_hub import HfFileSystem, get_token
+                import pyarrow.parquet
+            except ImportError:
+                parser.exit(2, "Stack v2 requires boto3 and pyarrow in the ACTU trainer environment.\n")
+            if not get_token():
+                parser.exit(2, "Hugging Face sign-in is required. Run hf auth login in the trainer environment.\n")
+            session = boto3.Session()
+            if session.get_credentials() is None:
+                parser.exit(2, "Software Heritage S3 credentials are missing. Configure approved AWS access, or choose a local source folder instead.\n")
+            fs = HfFileSystem()
+            s3 = session.client("s3")
+            seen = set()
+            repo_counts = Counter()
+            for language in languages:
+                folder = f"datasets/{REPO}/data/{language}"
+                files = sorted(fs.glob(folder + "/*.parquet"))
+                if not files:
+                    raise RuntimeError(f"No Stack v2 Parquet shards found for {language}.")
+                rows = islice(candidates(files, fs), max(4000, args.count * 24))
+                streams.append(mine_language(rows, lambda row: source_text(s3, row), language, keywords,
+                                             seen, repo_counts, max(300, args.count * 6)))
 
         def round_robin():
             while streams:
@@ -172,7 +217,7 @@ def main():
             with_general = mix(islice(round_robin(), args.count), general_pairs(args.general))
             for row in with_general:
                 total += 1
-                code_count += row.get("dataset") == REPO
+                code_count += row.get("dataset") == ("local-source" if args.local_root else REPO)
                 target.write(json.dumps(row, ensure_ascii=False) + "\n")
                 if total % 25 == 0:
                     print(f"{code_count} code examples collected ({total} total).", flush=True)
@@ -184,6 +229,8 @@ def main():
         status = getattr(getattr(exc, "response", None), "status_code", None)
         if isinstance(getattr(exc, "response", None), dict):
             status = exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
+        if type(exc).__name__ in ("NoCredentialsError", "PartialCredentialsError", "CredentialRetrievalError", "ProfileNotFound"):
+            parser.exit(1, "AWS credentials could not be loaded. Configure approved Software Heritage S3 access or choose a local source folder.\n")
         if status in (401, 403):
             parser.exit(1, "Access denied. Confirm your Hugging Face dataset access and authorized Software Heritage S3 credentials.\n")
         parser.exit(1, f"Stack v2 mining failed ({type(exc).__name__}): {exc}\n")

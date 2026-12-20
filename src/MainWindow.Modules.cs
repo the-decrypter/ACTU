@@ -227,6 +227,14 @@ namespace ACTU
             panel.Children.Add(WpfTheme.Field("Topics or filenames (comma-separated, optional)", topics));
             panel.Children.Add(WpfTheme.Field("Maximum code examples (2–1500)", count));
 
+            string localPath = "";
+            Button localSource = WpfTheme.Btn("Choose local code folder (no AWS needed)", null);
+            Button useStack = WpfTheme.Btn("Use The Stack v2", null);
+            useStack.IsEnabled = false;
+            StackPanel sourceButtons = new StackPanel { Orientation = Orientation.Horizontal };
+            sourceButtons.Children.Add(localSource);
+            sourceButtons.Children.Add(useStack);
+            panel.Children.Add(sourceButtons);
             string generalPath = "";
             Button chooseGeneral = WpfTheme.Btn("Choose general-purpose JSONL (optional)", null);
             chooseGeneral.Click += delegate
@@ -241,6 +249,20 @@ namespace ACTU
             {
                 Text = "Requires approved Hugging Face and Software Heritage S3 access. Uses the credentials configured for this Windows account.",
                 TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 8, 0, 8)
+            };
+            localSource.Click += delegate
+            {
+                string selected = PickFolder();
+                if (string.IsNullOrEmpty(selected)) return;
+                localPath = selected;
+                useStack.IsEnabled = true;
+                status.Text = "Local code folder: " + selected;
+            };
+            useStack.Click += delegate
+            {
+                localPath = "";
+                useStack.IsEnabled = false;
+                status.Text = "The Stack v2 requires both Hugging Face and Software Heritage S3 access.";
             };
             panel.Children.Add(status);
             Button start = WpfTheme.Btn("Save mined training JSONL", "PrimaryBtn");
@@ -264,6 +286,8 @@ namespace ACTU
                 string args = QuoteStackArgument(script) + " --languages=" + QuoteStackArgument(languages.Text)
                     + " --topics=" + QuoteStackArgument(topics.Text) + " --count " + limit
                     + " --output " + QuoteStackArgument(save.FileName);
+                bool local = !string.IsNullOrEmpty(localPath);
+                if (local) args += " --local-root " + QuoteStackArgument(localPath);
                 if (!string.IsNullOrEmpty(generalPath)) args += " --general " + QuoteStackArgument(generalPath);
                 running = true;
                 start.IsEnabled = false;
@@ -279,7 +303,7 @@ namespace ACTU
                             string update = last;
                             Ui(delegate { status.Text = update; });
                         };
-                        string deps = HardwareEngine.RunProcessCapture(python,
+                        string deps = local ? "ready" : HardwareEngine.RunProcessCapture(python,
                             "-c \"import boto3, pyarrow; print('ready')\"", 15000).Trim();
                         if (deps != "ready")
                         {
