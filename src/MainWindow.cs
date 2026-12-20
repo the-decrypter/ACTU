@@ -54,7 +54,7 @@ namespace ACTU
         protected TextBox tLr, tTemp, tTopP, tTopK, tRPen, tNgl, tMaxTok, tSeed, tStops;
         protected ComboBox tMode, tTeacher, tStudent, tAlign, tTone, tVerb, tFmt, tReason, tRank, tCtx, tLoraMods, tPresetCombo;
         protected Slider tSamples, tEpochs, tSteps, sCode, sMath, sCre, sDep, sPush, sSkep, sHumor, sJargon, sRefusal;
-        private CheckBox tUseTeacher, tUsePublic;
+        private CheckBox tUseTeacher, tUsePublic, tImportOllama;
         private ComboBox tScratchWidth, tScratchLayers, tScratchContext, tScratchVocab, tScratchBatch, tScratchEnglish, tScratchLr;
         private ComboBox tCurriculumLimit, tTrainSequence;
         protected CheckBox tReuseCurriculum, tIncRes, tCWeb, tCDisk, tCMem, tThinkTags;
@@ -801,6 +801,8 @@ namespace ACTU
             tUseTeacher = new CheckBox { Content = "Use a teacher to write examples (custom AI)", IsChecked = true };
             tCurriculumLimit = MakeCombo(new[] { "2000", "5000", "10000", "20000", "35000" }, 2);
             tTrainSequence = MakeCombo(new[] { "256", "512", "768", "1024", "1536", "2048" }, 1);
+            tImportOllama = new CheckBox { Content = "Add trained model to local Ollama Chat", IsChecked = true };
+            custom.Children.Add(tImportOllama);
             custom.Children.Add(tUsePublic);
             custom.Children.Add(tUseTeacher);
             custom.Children.Add(WpfTheme.TwoCol(WpfTheme.Field("Maximum curriculum pairs", tCurriculumLimit),
@@ -1019,6 +1021,7 @@ namespace ACTU
                 tMode.SelectedIndex = sp.TrainingMode == "scratch" ? 2 : sp.TrainingMode == "micro_english" ? 1 : 0;
                 tUseTeacher.IsChecked = sp.UseTeacherExamples;
                 tUsePublic.IsChecked = sp.UsePublicCurriculum;
+                tImportOllama.IsChecked = sp.ImportToOllama;
                 RestoreChoice(tCurriculumLimit, sp.CurriculumLimit.ToString());
                 RestoreChoice(tTrainSequence, sp.MaxSeqLen.ToString());
                 RestoreChoice(tScratchWidth, sp.ScratchWidth.ToString());
@@ -1058,6 +1061,7 @@ namespace ACTU
             {
                 sp.UseTeacherExamples = tUseTeacher.IsChecked == true;
                 sp.UsePublicCurriculum = tUsePublic.IsChecked == true;
+                sp.ImportToOllama = tImportOllama.IsChecked == true;
                 sp.CurriculumLimit = int.Parse(tCurriculumLimit.SelectedItem.ToString());
                 sp.MaxSeqLen = int.Parse(tTrainSequence.SelectedItem.ToString());
                 sp.ScratchWidth = int.Parse(tScratchWidth.SelectedItem.ToString());
@@ -1710,7 +1714,10 @@ namespace ACTU
             cAgentCombo = new ComboBox();
             cAgentCombo.SelectionChanged += new SelectionChangedEventHandler(delegate(object s, SelectionChangedEventArgs e) { OnChatAgentChanged(); });
             insp.Children.Add(cAgentCombo);
-            Button ollamaExport = WpfTheme.Btn("Export selected model for Ollama", null);
+            Button ollamaImport = WpfTheme.Btn("Add to Ollama Chat", "PrimaryBtn");
+            ollamaImport.Click += delegate { ImportOllamaModel(ollamaImport); };
+            insp.Children.Add(ollamaImport);
+            Button ollamaExport = WpfTheme.Btn("Save Ollama export files", null);
             ollamaExport.Click += delegate { ExportOllamaModel(); };
             insp.Children.Add(ollamaExport);
             cBadgeLbl = new TextBlock { Text = "No AI selected", FontFamily = WpfTheme.FontMono, FontSize = 10.5, Margin = new Thickness(0, 6, 0, 6), TextWrapping = TextWrapping.Wrap };
@@ -1778,6 +1785,34 @@ namespace ACTU
         }
 
         private bool ExportingOllama;
+        private void ImportOllamaModel(Button button)
+        {
+            if (ExportingOllama || ForgeEngine.TrainRunning) return;
+            ChildAiSpec agent = GetSelectedChatAgent();
+            if (agent == null) { MessageBox.Show("Select a trained model first."); return; }
+            ExportingOllama = true;
+            button.IsEnabled = false;
+            button.Content = "Adding to Ollama...";
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                try
+                {
+                    agent.OllamaModelName = OllamaExport.ImportLocal(agent);
+                    ForgeEngine.SaveAgent(agent);
+                    Ui(delegate
+                    {
+                        if (GetSelectedChatAgent() == agent) OnChatAgentChanged();
+                        MessageBox.Show("Open Ollama Chat and select " + agent.OllamaModelName + ".", "Added to Ollama");
+                    });
+                }
+                catch (Exception ex) { Ui(delegate { MessageBox.Show(ex.Message, "Ollama import"); }); }
+                finally
+                {
+                    Ui(delegate { ExportingOllama = false; button.IsEnabled = true; button.Content = "Add to Ollama Chat"; });
+                }
+            });
+        }
+
         private void ExportOllamaModel()
         {
             if (ExportingOllama) return;
@@ -1816,6 +1851,7 @@ namespace ACTU
                 cBadgeLbl.Text = "TRAINED GGUF LORA (" + sp.TrainedSteps + " steps, loss " + sp.FinalTrainingLoss.ToString("F3", CultureInfo.InvariantCulture) + ")";
             else
                 cBadgeLbl.Text = "Base GGUF: " + sp.BaseGgufFile;
+            if (!string.IsNullOrEmpty(sp.OllamaModelName)) cBadgeLbl.Text += " | Ollama: " + sp.OllamaModelName;
             cMemBox.Text = string.Join("\r\n", ToolsAndMemory.LoadMemories(sp.Name).ToArray());
         }
 

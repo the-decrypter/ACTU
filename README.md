@@ -107,3 +107,12 @@ Review their source and license fields when reusing or sharing the data.
 **Settings & Updates** controls the single launch-time check and the default
 public download size. Manual release checks and user-approved installation are
 available in the same panel.
+
+### Add models directly to Ollama Chat
+
+With the Ollama desktop app running, keep **Add trained model to local
+Ollama Chat** enabled in the training settings. ACTU registers compatible
+models after training and shows the name to select in Ollama's model picker.
+For a model that is already trained, select it in **03 Workbench** and
+click **Add to Ollama Chat**. If the name is taken, ACTU chooses a distinct
+name. Use **Save Ollama export files** for a portable package instead.

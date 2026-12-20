@@ -592,6 +592,36 @@ def export_adapter(args, peft_dir, total_steps, loss, backend):
     return backend
 
 
+def merge_for_ollama(args):
+    import torch
+    from gguf import GGUFReader
+    from peft import PeftModel
+    from transformers import AutoModelForCausalLM, AutoTokenizer
+
+    original = prepare_student_model(args.base_model_id)
+    adapter = Path(args.merge_ollama).resolve()
+    destination = Path(args.merged_output).resolve()
+    converter = ensure_llama_cpp_converters().with_name("convert_hf_to_gguf.py")
+    print("[OLLAMA] Loading local base weights and merging the trained adapter on CPU.", flush=True)
+    base = AutoModelForCausalLM.from_pretrained(
+        original, dtype=torch.float16, low_cpu_mem_usage=True, local_files_only=True
+    )
+    model = PeftModel.from_pretrained(base, adapter, is_trainable=False, local_files_only=True)
+    merged = model.merge_and_unload(safe_merge=True)
+    tokenizer = AutoTokenizer.from_pretrained(original, local_files_only=True)
+    with TemporaryDirectory(prefix="actu-ollama-merged-", dir=destination.parent) as temp:
+        merged.save_pretrained(temp, safe_serialization=True)
+        tokenizer.save_pretrained(temp)
+        del model, base, merged
+        gc.collect()
+        subprocess.run([sys.executable, str(converter), temp, "--outfile", str(destination),
+                        "--outtype", "f16"], cwd=converter.parent, check=True)
+    reader = GGUFReader(destination)
+    if not reader.tensors:
+        raise RuntimeError("The merged Ollama GGUF contains no model weights.")
+    print("[OLLAMA] Standalone merged GGUF is ready.", flush=True)
+
+
 def run_scratch_baby_gpt(args):
     import torch
     from scratch_model import CustomStudent, answer_loss, build_tokenizer, export_custom_gguf, training_example
@@ -688,6 +718,8 @@ def main():
     setup = p.add_mutually_exclusive_group()
     setup.add_argument("--check-environment", action="store_true")
     setup.add_argument("--preflight", action="store_true")
+    setup.add_argument("--merge-ollama")
+    p.add_argument("--merged-output")
     p.add_argument("--require-bitsandbytes", action="store_true")
     p.add_argument("--expect-cuda", action="store_true")
     p.add_argument("--probe", action="store_true")
@@ -718,6 +750,11 @@ def main():
     p.add_argument("--target-modules", choices=["all", "attn"], default="all")
     args = p.parse_args()
 
+    if args.merge_ollama:
+        if not args.merged_output:
+            p.error("--merge-ollama requires --merged-output")
+        merge_for_ollama(args)
+        return
     if args.check_environment:
         check_environment(args.mode, args.require_bitsandbytes)
         print("ACTU_TRAINER_READY", flush=True)

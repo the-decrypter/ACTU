@@ -1,8 +1,8 @@
-; ACTU (AI Creation Tool for the User) v5.9.0 -- Official Inno Setup Installer
+; ACTU (AI Creation Tool for the User) v5.9.1 -- Official Inno Setup Installer
 ; Upgrades the installed ACTU files in place.
 
 #define MyAppName "ACTU - AI Creation Tool for the User"
-#define MyAppVersion "5.9.0"
+#define MyAppVersion "5.9.1"
 #define MyAppPublisher "the-decrypter / ACTU"
 #define MyAppExeName "ACTU.exe"
 
@@ -66,4 +66,4 @@ Name: "{userstartup}\ACTU"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{a
 [Run]
 Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\bootstrap_deps.ps1"" -AppDir ""{app}"" -PinTaskbar 1"; StatusMsg: "Verifying hardware and local AI engine (skipping already installed)..."; Flags: runhidden waituntilterminated; Tasks: autodeps and taskbarpin
 Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\bootstrap_deps.ps1"" -AppDir ""{app}"" -PinTaskbar 0"; StatusMsg: "Verifying hardware and local AI engine (skipping already installed)..."; Flags: runhidden waituntilterminated; Tasks: autodeps and not taskbarpin
-Filename: "{app}\{#MyAppExeName}"; Description: "Launch ACTU v5.9.0"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#MyAppExeName}"; Description: "Launch ACTU v5.9.1"; Flags: nowait postinstall skipifsilent

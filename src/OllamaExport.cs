@@ -1,5 +1,11 @@
 using System;
 using System.Globalization;
+using System.Collections;
+using System.Collections.Generic;
+using System.Net;
+using System.Security.Cryptography;
+using System.Web.Script.Serialization;
+using System.Text.RegularExpressions;
 using System.IO;
 using System.Text;
 
@@ -7,35 +13,197 @@ namespace ACTU
 {
     internal static class OllamaExport
     {
+        private const string ScratchTemplate = "{{ if .Messages }}{{ range .Messages }}" +
+            "{{ if eq .Role \"user\" }}<user>{{ .Content }}{{ end }}" +
+            "{{ if eq .Role \"assistant\" }}<assistant>{{ .Content }}<end>{{ end }}" +
+            "{{ end }}{{ else }}<user>{{ .Prompt }}{{ end }}<assistant>";
+
+        private static string GetModelName(string name)
+        {
+            string safe = Regex.Replace((name ?? "").ToLowerInvariant(), @"[^a-z0-9]+", "-").Trim('-');
+            return safe.Length == 0 ? "actu-model" : safe;
+        }
+
+        private static HttpWebRequest LocalRequest(string method, string path, int timeout)
+        {
+            var request = (HttpWebRequest)WebRequest.Create("http://127.0.0.1:11434/api/" + path);
+            request.Method = method;
+            request.Timeout = timeout;
+            request.ReadWriteTimeout = timeout;
+            request.Proxy = null;
+            request.AllowAutoRedirect = false;
+            return request;
+        }
+
+        private static string ReadResponse(HttpWebRequest request)
+        {
+            using (var response = (HttpWebResponse)request.GetResponse())
+            using (var reader = new StreamReader(response.GetResponseStream(), Encoding.UTF8))
+                return reader.ReadToEnd();
+        }
+
+        public static string ImportLocal(ChildAiSpec agent)
+        {
+            string basePath, adapter;
+            bool standalone = GetWeights(agent, out basePath, out adapter);
+            var json = new JavaScriptSerializer();
+            string name = GetModelName(agent.Name);
+            try
+            {
+                var listing = json.Deserialize<Dictionary<string, object>>(ReadResponse(LocalRequest("GET", "tags", 15000)));
+                foreach (Dictionary<string, object> model in (IEnumerable)listing["models"])
+                {
+                    if (string.Equals(Convert.ToString(model["name"]), name + ":latest", StringComparison.OrdinalIgnoreCase))
+                    {
+                        name += "-" + Guid.NewGuid().ToString("N").Substring(0, 8);
+                        break;
+                    }
+                }
+            }
+            catch (WebException)
+            {
+                throw new InvalidOperationException("Open the Ollama desktop app, then use Add to Ollama Chat in Workbench.");
+            }
+
+            string mergedPath = "";
+            try
+            {
+                if (!standalone)
+                {
+                    string cache = Path.Combine(LlamaEngine.AppDataDir, "ollama-import");
+                    Directory.CreateDirectory(cache);
+                    mergedPath = Path.Combine(cache, Guid.NewGuid().ToString("N") + ".gguf");
+                    MergeAdapter(agent, adapter, mergedPath);
+                    basePath = mergedPath;
+                }
+                return Register(name, agent, basePath, standalone, json);
+            }
+            finally
+            {
+                if (!string.IsNullOrEmpty(mergedPath))
+                {
+                    try { File.Delete(mergedPath); }
+                    catch (IOException) { }
+                    catch (UnauthorizedAccessException) { }
+                }
+            }
+        }
+
+        private static string Register(string name, ChildAiSpec agent, string basePath, bool standalone, JavaScriptSerializer json)
+        {
+            var parameters = new Dictionary<string, object>
+            {
+                { "temperature", Math.Max(0.05, Math.Min(1.5, agent.Temperature)) }
+            };
+            var create = new Dictionary<string, object>
+            {
+                { "model", name }, { "stream", false }, { "parameters", parameters },
+                { "files", new Dictionary<string, string> { { "model.gguf", UploadBlob(basePath) } } }
+            };
+            if (standalone)
+            {
+                create["template"] = ScratchTemplate;
+                parameters.Add("stop", new[] { "<end>", "<user>" });
+                parameters.Add("repeat_penalty", 1.25);
+                parameters.Add("num_ctx", agent.ScratchContext);
+            }
+
+            byte[] body = Encoding.UTF8.GetBytes(json.Serialize(create));
+            var request = LocalRequest("POST", "create", 600000);
+            request.ContentType = "application/json";
+            request.ContentLength = body.Length;
+            using (var destination = request.GetRequestStream()) destination.Write(body, 0, body.Length);
+            try
+            {
+                var result = json.Deserialize<Dictionary<string, object>>(ReadResponse(request));
+                object status;
+                if (!result.TryGetValue("status", out status) || !string.Equals(Convert.ToString(status), "success"))
+                    throw new InvalidOperationException("Ollama did not finish registering the model.");
+                return name;
+            }
+            catch (WebException ex)
+            {
+                if (ex.Response == null) throw;
+                using (var response = ex.Response)
+                using (var reader = new StreamReader(response.GetResponseStream()))
+                    throw new InvalidOperationException("Ollama could not register the model. " + reader.ReadToEnd(), ex);
+            }
+        }
+
+        private static void MergeAdapter(ChildAiSpec agent, string adapter, string output)
+        {
+            string python = ForgeEngine.GetTrainerPythonExe();
+            string peft = Path.Combine(Path.GetDirectoryName(adapter), "peft_adapter");
+            if (string.IsNullOrEmpty(python) || !File.Exists(Path.Combine(peft, "adapter_model.safetensors")) ||
+                !File.Exists(Path.Combine(peft, "adapter_config.json")))
+                throw new InvalidOperationException("Ollama requires merged weights. ACTU needs the original PEFT adapter files to merge this model.");
+            string script = Path.Combine(ForgeEngine.TrainerDir, "train_student.py");
+            string args = "\"" + script + "\" --merge-ollama \"" + peft + "\" --merged-output \"" + output
+                + "\" --base-model-id \"" + agent.StudentHfRepoId + "\"";
+            string details = "";
+            int exit = HardwareEngine.RunProcessStreamingCancellable(python, args,
+                delegate(string line) { if (!string.IsNullOrWhiteSpace(line)) details = line.Trim(); }, null);
+            if (exit != 0 || !File.Exists(output))
+                throw new InvalidOperationException("ACTU could not merge the trained model for Ollama. " + details);
+        }
+
+        private static string UploadBlob(string file)
+        {
+            using (var source = File.OpenRead(file))
+            using (var sha = SHA256.Create())
+            {
+                string digest = "sha256:" + BitConverter.ToString(sha.ComputeHash(source)).Replace("-", "").ToLowerInvariant();
+                try
+                {
+                    using (var present = LocalRequest("HEAD", "blobs/" + digest, 15000).GetResponse()) { }
+                    return digest;
+                }
+                catch (WebException ex)
+                {
+                    using (var missing = ex.Response as HttpWebResponse)
+                        if (missing == null || missing.StatusCode != HttpStatusCode.NotFound) throw;
+                }
+                source.Position = 0;
+                var upload = LocalRequest("POST", "blobs/" + digest, 600000);
+                upload.AllowWriteStreamBuffering = false;
+                upload.ContentType = "application/octet-stream";
+                upload.ContentLength = source.Length;
+                using (var destination = upload.GetRequestStream()) source.CopyTo(destination);
+                using (var response = upload.GetResponse()) { }
+                return digest;
+            }
+        }
+
+        private static bool GetWeights(ChildAiSpec agent, out string basePath, out string adapter)
+        {
+            bool standalone = !string.IsNullOrEmpty(agent.ScratchGgufPath) && File.Exists(agent.ScratchGgufPath);
+            basePath = standalone ? agent.ScratchGgufPath : Path.Combine(LlamaEngine.GgufDir, agent.BaseGgufFile ?? "");
+            adapter = standalone ? "" : agent.LoraAdapterPath;
+            if (!standalone && (agent.TrainingMode == "scratch" || string.IsNullOrEmpty(adapter) || !File.Exists(adapter)))
+                throw new InvalidOperationException("Train a custom GGUF or a GGUF LoRA adapter before exporting to Ollama.");
+            if (!File.Exists(basePath)) throw new FileNotFoundException("The matching local GGUF base is missing.", basePath);
+            return standalone;
+        }
+
         public static string CreatePackage(ChildAiSpec agent, string destination, out string modelName)
         {
-            string safe = ToolsAndMemory.Sanitize(agent.Name).ToLowerInvariant().Replace('_', '-');
-            modelName = string.IsNullOrEmpty(safe) ? "actu-model" : safe;
-            string scratch = agent.ScratchGgufPath;
-            bool standalone = !string.IsNullOrEmpty(scratch) && File.Exists(scratch);
-            string basePath = standalone ? scratch : Path.Combine(LlamaEngine.GgufDir, agent.BaseGgufFile ?? "");
-            if (!standalone && (agent.TrainingMode == "scratch" || string.IsNullOrEmpty(agent.LoraAdapterPath)
-                || !File.Exists(agent.LoraAdapterPath)))
-                throw new InvalidOperationException("Train a custom GGUF or a GGUF LoRA adapter before exporting to Ollama.");
-            if (!File.Exists(basePath))
-                throw new FileNotFoundException("The matching local GGUF base is missing.", basePath);
+            modelName = GetModelName(agent.Name);
+            string basePath, adapter;
+            bool standalone = GetWeights(agent, out basePath, out adapter);
 
             string suffix = Guid.NewGuid().ToString("N").Substring(0, 8);
             string package = Path.Combine(destination, modelName + "-ollama-" + suffix);
             string staging = package + ".building";
             Directory.CreateDirectory(staging);
-            File.Copy(basePath, Path.Combine(staging, "model.gguf"));
+            string destinationModel = Path.Combine(staging, "model.gguf");
+            if (standalone) File.Copy(basePath, destinationModel);
+            else MergeAdapter(agent, adapter, destinationModel);
             StringBuilder modelfile = new StringBuilder("FROM ./model.gguf\n");
             if (standalone)
             {
-                modelfile.Append("TEMPLATE \"\"\"<user>{{ .Prompt }}<assistant>\"\"\"\n");
+                modelfile.Append("TEMPLATE \"\"\"").Append(ScratchTemplate).Append("\"\"\"\n");
                 modelfile.Append("PARAMETER stop <end>\nPARAMETER stop <user>\nPARAMETER repeat_penalty 1.25\n");
                 modelfile.Append("PARAMETER num_ctx ").Append(agent.ScratchContext).Append('\n');
-            }
-            else
-            {
-                File.Copy(agent.LoraAdapterPath, Path.Combine(staging, "adapter.gguf"));
-                modelfile.Append("ADAPTER ./adapter.gguf\n");
             }
             modelfile.Append("PARAMETER temperature ").Append(Math.Max(0.05, Math.Min(1.5, agent.Temperature)).ToString(CultureInfo.InvariantCulture)).Append('\n');
             File.WriteAllText(Path.Combine(staging, "Modelfile"), modelfile.ToString(), new UTF8Encoding(false));

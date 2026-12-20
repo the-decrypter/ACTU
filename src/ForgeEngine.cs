@@ -51,6 +51,8 @@ namespace ACTU
         public string LoraAdapterPath = "";
         public string ScratchCheckpointPath = "";
         public string ScratchGgufPath = "";
+        public bool ImportToOllama = true;
+        public string OllamaModelName = "";
         public bool UseTeacherExamples = true;
         public bool UsePublicCurriculum = true;
         public int CurriculumLimit = 10000;
@@ -979,7 +981,20 @@ namespace ACTU
             spec.ScratchGgufPath = foundScratchGguf;
             spec.FinalTrainingLoss = lastLoss;
             spec.TrainedSteps = lastStep;
+            spec.OllamaModelName = "";
             SaveAgent(spec);
+            string ollamaStatus = "";
+            if (spec.ImportToOllama && !CancelTrainRequested)
+            {
+                send("EXPORT", 99, lastStep, Math.Max(1, lastStep), lastLoss, 0, "Adding the trained model to local Ollama...");
+                try
+                {
+                    spec.OllamaModelName = OllamaExport.ImportLocal(spec);
+                    SaveAgent(spec);
+                    ollamaStatus = " Select " + spec.OllamaModelName + " in Ollama Chat.";
+                }
+                catch (Exception ex) { ollamaStatus = " Ollama import needs attention. " + ex.Message; }
+            }
             try { File.Delete(resumePath); }
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
@@ -987,7 +1002,7 @@ namespace ACTU
             totalWatch.Stop();
             send("DONE", 100, lastStep, Math.Max(1, lastStep), lastLoss, 0,
                 "[4/4] COMPLETE! Real neural weights trained in " + Theme.FormatSeconds((int)totalWatch.Elapsed.TotalSeconds) +
-                " (Final Loss: " + lastLoss.ToString("F4", CultureInfo.InvariantCulture) + "). Open 03 WORKBENCH to talk to " + spec.Name + "!");
+                " (Final Loss: " + lastLoss.ToString("F4", CultureInfo.InvariantCulture) + "). Open 03 WORKBENCH to talk to " + spec.Name + "!" + ollamaStatus);
             return true;
         }
 
