@@ -15,7 +15,6 @@ namespace ACTU
         public static string ChatsDir     = Path.Combine(LlamaEngine.AppDataDir, "Chats");
         public static string MemoryDir    = Path.Combine(LlamaEngine.AppDataDir, "Memories");
 
-        // Places the "knowledge" folder right inside the ACTU application directory!
         private static string ResolveAppKnowledgeDir()
         {
             string appLocal = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "knowledge");
@@ -72,7 +71,10 @@ namespace ACTU
                     }
                 }
             }
-            catch (Exception ex) { sb.AppendLine("(Web search note: " + ex.Message + ")"); }
+            catch (Exception ex)
+            {
+                sb.AppendLine("(Web search note: " + ex.Message + ")");
+            }
             return sb.ToString();
         }
 
@@ -102,7 +104,7 @@ namespace ACTU
             return Regex.Replace(WebUtility.HtmlDecode(noTags), @"\s+", " ").Trim();
         }
 
-        // Built-in Slash Command Tool Belt for Workbench!
+        // Built-in Slash Command Tool Belt for Workbench
         public static string RunSlashTools(string userMsg, string rootDir, HardwareProfile hw, List<string> usedTags)
         {
             StringBuilder sb = new StringBuilder();
@@ -175,6 +177,83 @@ namespace ACTU
                     sb.AppendLine("[SCRAPED & SAVED TO knowledge\\QuickScrapes]:\n" + web);
                     usedTags.Add("SCRAPE");
                 }
+            }
+            else if (userMsg.StartsWith("/clipset "))
+            {
+                string val = userMsg.Substring(9);
+                HardwareEngine.RunProcessCapture("powershell.exe", "-NoProfile -Command \"Set-Clipboard -Value '" + val.Replace("'", "''") + "'\"", 4000);
+                sb.AppendLine("[CLIPBOARD UPDATED]: Copied " + val.Length + " chars to Windows Clipboard.");
+                usedTags.Add("CLIP");
+            }
+            else if (userMsg.StartsWith("/clip"))
+            {
+                string clip = HardwareEngine.RunProcessCapture("powershell.exe", "-NoProfile -Command \"Get-Clipboard -Raw\"", 4000);
+                if (clip.Length > 4500) clip = clip.Substring(0, 4500) + "\n...(truncated)...";
+                sb.AppendLine("[WINDOWS CLIPBOARD CONTENT]:\n" + clip);
+                usedTags.Add("CLIP");
+            }
+            else if (userMsg.StartsWith("/wiki "))
+            {
+                string topic = userMsg.Substring(6).Trim();
+                try
+                {
+                    using (WebClient wc = new WebClient())
+                    {
+                        wc.Encoding = Encoding.UTF8;
+                        wc.Headers.Add("User-Agent", "ACTU/5.0");
+                        string j = wc.DownloadString("https://en.wikipedia.org/w/api.php?action=query&generator=search&gsrsearch=" + Uri.EscapeDataString(topic) + "&gsrlimit=2&prop=extracts&explaintext=1&exchars=2400&format=json");
+                        sb.AppendLine("[WIKIPEDIA INSTANT LOOKUP '" + topic + "']:\n" + (j.Length > 3200 ? j.Substring(0, 3200) : j));
+                        usedTags.Add("WIKI");
+                    }
+                }
+                catch (Exception ex) { sb.AppendLine("[WIKI ERR]: " + ex.Message); }
+            }
+            else if (userMsg.StartsWith("/bench"))
+            {
+                sb.AppendLine(LlamaEngine.BenchmarkActiveModel());
+                usedTags.Add("BENCH");
+            }
+            else if (userMsg.StartsWith("/stats"))
+            {
+                int fc; long bytes = GetKnowledgeTotalBytes(out fc);
+                bool hasFts = File.Exists(Path.Combine(KnowledgeDir, "knowledge_fts.db"));
+                sb.AppendLine("[ACTU WORKSTATION STATS]:");
+                sb.AppendLine("  Knowledge Folder : " + KnowledgeDir);
+                sb.AppendLine("  Scraped Files    : " + fc + " (" + Math.Round(bytes / (1024.0 * 1024.0), 2) + " MB) | FTS5 Index: " + (hasFts ? "ACTIVE" : "NONE"));
+                sb.AppendLine("  Verified Docs    : " + ResearchEngine.StatVerified + " | Drive Free: " + GetDriveFreeGb(KnowledgeDir) + " GB");
+                sb.AppendLine("  Active Engine    : " + (LlamaEngine.IsServerOnline() ? ("ONLINE (" + LlamaEngine.ActiveModelAlias + ")") : "IDLE"));
+                usedTags.Add("STATS");
+            }
+            else if (userMsg.StartsWith("/diff "))
+            {
+                string[] ps = userMsg.Substring(6).Trim().Split(new char[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+                if (ps.Length >= 2)
+                {
+                    string f1 = Path.IsPathRooted(ps[0]) ? ps[0] : Path.Combine(rootDir, ps[0]);
+                    string f2 = Path.IsPathRooted(ps[1]) ? ps[1] : Path.Combine(rootDir, ps[1]);
+                    if (File.Exists(f1) && File.Exists(f2))
+                    {
+                        string o = HardwareEngine.RunProcessCapture("fc.exe", "/N \"" + f1 + "\" \"" + f2 + "\"", 8000);
+                        sb.AppendLine("[FILE DIFF]:\n" + (o.Length > 3500 ? o.Substring(0, 3500) : o));
+                        usedTags.Add("DIFF");
+                    }
+                }
+            }
+            else if (userMsg.StartsWith("/summarize "))
+            {
+                string target = userMsg.Substring(11).Trim();
+                if (target.StartsWith("http://") || target.StartsWith("https://"))
+                    sb.AppendLine("[SOURCE TO SUMMARIZE (" + target + ")]:\n" + FetchUrl(target, 5500));
+                else
+                {
+                    string cand = Path.IsPathRooted(target) ? target : Path.Combine(rootDir, target);
+                    if (File.Exists(cand))
+                    {
+                        string t = File.ReadAllText(cand);
+                        sb.AppendLine("[FILE TO SUMMARIZE (" + cand + ")]:\n" + (t.Length > 5500 ? t.Substring(0, 5500) : t));
+                    }
+                }
+                usedTags.Add("SUMMARIZE");
             }
             return sb.ToString();
         }
@@ -353,6 +432,19 @@ namespace ACTU
 
         public static string QueryKnowledge(string colName, string query, int maxChars)
         {
+            string ftsDb = Path.Combine(KnowledgeDir, "knowledge_fts.db");
+            string ftsPy = Path.Combine(ForgeEngine.TrainerDir, "fts_query.py");
+            if ((string.IsNullOrEmpty(colName) || colName == "Scraped" || colName == "(All FTS5)") && File.Exists(ftsDb) && File.Exists(ftsPy))
+            {
+                string py = ResearchEngine.FindAnyPythonExe();
+                if (!string.IsNullOrEmpty(py))
+                {
+                    string ftsOut = HardwareEngine.RunProcessCapture(py, "\"" + ftsPy + "\" --db \"" + ftsDb + "\" --query \"" + query.Replace("\"", " ") + "\" --limit 6", 4000).Trim();
+                    if (!string.IsNullOrEmpty(ftsOut))
+                        return ftsOut.Length > maxChars ? ftsOut.Substring(0, maxChars) : ftsOut;
+                }
+            }
+
             string colDir = string.IsNullOrEmpty(colName) ? KnowledgeDir : Path.Combine(KnowledgeDir, Sanitize(colName));
             if (!Directory.Exists(colDir)) return "";
             string[] terms = Regex.Split(query.ToLowerInvariant(), @"[^a-z0-9_]+");

@@ -597,8 +597,8 @@ namespace ACTU
             List<string[]> cols = ToolsAndMemory.ListKnowledge();
             List<KnowledgeRow> rows = new List<KnowledgeRow>();
             string prevC = cRagCombo.SelectedItem != null ? cRagCombo.SelectedItem.ToString() : "(None)";
-            cRagCombo.Items.Clear(); cRagCombo.Items.Add("(None)");
-            kTestCol.Items.Clear();
+            cRagCombo.Items.Clear(); cRagCombo.Items.Add("(None)"); cRagCombo.Items.Add("(All FTS5)");
+            kTestCol.Items.Clear(); kTestCol.Items.Add("(All FTS5)");
             for (int i = 0; i < cols.Count; i++)
             {
                 rows.Add(new KnowledgeRow { Name = cols[i][0], Files = cols[i][1], Size = cols[i][2] });

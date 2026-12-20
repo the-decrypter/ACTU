@@ -1,8 +1,8 @@
-; ACTU (AI Creation Tool for the User) v4.4.0 -- Official Inno Setup Installer
+; ACTU (AI Creation Tool for the User) v5.0.2 -- Official Inno Setup Installer
 ; Automatically uninstalls ALL older ACTU & AI Forge Studio versions cleanly before installing!
 
 #define MyAppName "ACTU - AI Creation Tool for the User"
-#define MyAppVersion "4.4.0"
+#define MyAppVersion "5.0.2"
 #define MyAppPublisher "the-decrypter / ACTU"
 #define MyAppExeName "ACTU.exe"
 
@@ -54,6 +54,8 @@ Source: "..\assets\actu.ico"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\trainer\train_student.py"; DestDir: "{app}\trainer"; Flags: ignoreversion
 Source: "..\trainer\infer_scratch.py"; DestDir: "{app}\trainer"; Flags: ignoreversion
 Source: "..\trainer\bench_tensor.py"; DestDir: "{app}\trainer"; Flags: ignoreversion
+Source: "..\trainer\mach_scraper.py"; DestDir: "{app}\trainer"; Flags: ignoreversion
+Source: "..\trainer\fts_query.py"; DestDir: "{app}\trainer"; Flags: ignoreversion
 Source: "bootstrap_deps.ps1"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
@@ -65,7 +67,7 @@ Name: "{userstartup}\ACTU"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{a
 [Run]
 Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\bootstrap_deps.ps1"" -AppDir ""{app}"" -PinTaskbar 1"; StatusMsg: "Verifying hardware and local AI engine (skipping already installed)..."; Flags: runhidden waituntilterminated; Tasks: autodeps and taskbarpin
 Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\bootstrap_deps.ps1"" -AppDir ""{app}"" -PinTaskbar 0"; StatusMsg: "Verifying hardware and local AI engine (skipping already installed)..."; Flags: runhidden waituntilterminated; Tasks: autodeps and not taskbarpin
-Filename: "{app}\{#MyAppExeName}"; Description: "Launch ACTU v4.4.0"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#MyAppExeName}"; Description: "Launch ACTU v5.0.2"; Flags: nowait postinstall skipifsilent
 
 [Code]
 procedure KillRunningLegacyProcesses();

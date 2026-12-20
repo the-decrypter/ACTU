@@ -76,7 +76,7 @@ namespace ACTU
         protected ScrollViewer cStreamScroll;
         protected TextBox cInput, cRootPath, cSysOver, cMemBox;
         protected ComboBox cAgentCombo, cRagCombo;
-        protected CheckBox cUseWeb, cUseDisk, cAllowShell, cVoiceTts;
+        protected CheckBox cUseWeb, cUseDisk, cAllowShell, cVoiceTts, cAutoAgent;
         protected Slider cTempSlider;
         protected TextBlock cBadgeLbl;
         protected Button cSendBtn, cStopGenBtn;
@@ -366,7 +366,7 @@ namespace ACTU
             AddNavGroup(navStack, "System & Hardware");
             AddNavItem(navStack, "09", "Hardware", "Universal PC Specs & Skip-If-Installed Deps", "^9");
             AddNavItem(navStack, "10", "GPU Unlock", "Guided RTX / Ampere Tensor Unlock & USB", "RTX");
-            NavUpdBadge   = AddNavItem(navStack, "11", "Updates", "GitHub Releases Auto-Updater & Legacy Cleaner", "v4.4");
+            NavUpdBadge   = AddNavItem(navStack, "11", "Updates", "GitHub Releases Auto-Updater & Legacy Cleaner", "v5.0");
             AddNavGroup(navStack, "Pro Tools");
             NavApiBadge   = AddNavItem(navStack, "12", "Local API", "OpenAI-Compatible Local API Gateway", "OFF");
             AddNavItem(navStack, "13", "Agent Crew", "Multi-Agent Debate & Collaboration Studio", "CREW");
@@ -1076,7 +1076,7 @@ namespace ACTU
             rAutoAcceptChk = new CheckBox { Content = "Auto-Accept Valid Knowledge Into knowledge\\ & Dataset", IsChecked = true, Margin = new Thickness(0, 0, 0, 8) };
             rAutoAcceptChk.Checked += new RoutedEventHandler(delegate(object s, RoutedEventArgs e) { ResearchEngine.AutoAcceptKnowledge = true; });
             rAutoAcceptChk.Unchecked += new RoutedEventHandler(delegate(object s, RoutedEventArgs e) { ResearchEngine.AutoAcceptKnowledge = false; });
-            rBulkStreamsChk = new CheckBox { Content = "100-Row Bulk Streams (FineWeb-Edu, Wiki, Cosmopedia, OpenAlex -> 100+/sec!)", IsChecked = true, Margin = new Thickness(0, 0, 0, 5) };
+            rBulkStreamsChk = new CheckBox { Content = "MACH JESUS Mode (Direct Parquet CDN + Multi-Core Arrow + FTS5 -> 1,000+/sec!)", IsChecked = true, Margin = new Thickness(0, 0, 0, 5) };
             left.Children.Add(rBulkStreamsChk); left.Children.Add(rWorldModeChk); left.Children.Add(rEnglishOnlyChk); left.Children.Add(rUnlimitedChk); left.Children.Add(rAutoAcceptChk);
 
             rTeacher = new ComboBox();
@@ -1457,7 +1457,7 @@ namespace ACTU
                 "/sysinfo Summarize my PC specs and bottlenecks",
                 "/tree Summarize the files in my storage folder",
                 "/scrape ",
-                "/calc ",
+                "/calc ", "/clip Summarize or fix my clipboard", "/wiki ", "/bench", "/stats", "/summarize ",
                 "Audit this code for bugs, security flaws, and memory leaks (fixes only):",
                 "Give a numbered step-by-step hardware checklist with verification signals for:",
                 "Challenge this idea bluntly as a devil's advocate:"
@@ -1540,8 +1540,9 @@ namespace ACTU
             cUseWeb = new CheckBox { Content = "Live Internet + URL Reader", IsChecked = true, Margin = new Thickness(0, 0, 0, 6) };
             cUseDisk = new CheckBox { Content = "Local Storage Read/List/Write", IsChecked = true, Margin = new Thickness(0, 0, 0, 6) };
             cAllowShell = new CheckBox { Content = "Enable /run PowerShell", IsChecked = false, Margin = new Thickness(0, 0, 0, 6) };
-            cVoiceTts = new CheckBox { Content = "Read Replies Aloud (Windows TTS)", IsChecked = false, Margin = new Thickness(0, 0, 0, 8) };
-            insp.Children.Add(cUseWeb); insp.Children.Add(cUseDisk); insp.Children.Add(cAllowShell); insp.Children.Add(cVoiceTts);
+            cVoiceTts = new CheckBox { Content = "Read Replies Aloud (Windows TTS)", IsChecked = false, Margin = new Thickness(0, 0, 0, 6) };
+            cAutoAgent = new CheckBox { Content = "Autonomous Multi-Step Agent Loop (Up to 5 Tools)", IsChecked = false, Margin = new Thickness(0, 0, 0, 8) };
+            insp.Children.Add(cUseWeb); insp.Children.Add(cUseDisk); insp.Children.Add(cAllowShell); insp.Children.Add(cVoiceTts); insp.Children.Add(cAutoAgent);
 
             DockPanel rp = new DockPanel();
             Button bRp = WpfTheme.Btn("Dir", null); bRp.Margin = new Thickness(6, 0, 0, 0);
@@ -1738,7 +1739,7 @@ namespace ACTU
             if (liveSt != null) liveSt.Children.Add(liveTb);
             cSendBtn.IsEnabled = false; cStopGenBtn.IsEnabled = true;
 
-            bool useWeb = (cUseWeb.IsChecked == true), useDisk = (cUseDisk.IsChecked == true), useShell = (cAllowShell.IsChecked == true), tts = (cVoiceTts.IsChecked == true);
+            bool useWeb = (cUseWeb.IsChecked == true), useDisk = (cUseDisk.IsChecked == true), useShell = (cAllowShell.IsChecked == true), tts = (cVoiceTts.IsChecked == true), autoAgent = (cAutoAgent.IsChecked == true);
             string root = cRootPath.Text.Trim(), ragCol = cRagCombo.SelectedIndex > 0 ? cRagCombo.SelectedItem.ToString() : "", sysOver = cSysOver.Text.Trim();
             double temp = cTempSlider.Value;
 
@@ -1795,7 +1796,37 @@ namespace ACTU
                     for (int i = 0; i < ChatHistory.Count; i++) payload.Add(ChatHistory[i]);
                     payload.Add(new Dictionary<string, string> { { "role", "user" }, { "content", ctx.Length > 0 ? (ctx.ToString() + "\n[USER]:\n" + msg) : msg } });
 
+                    if (autoAgent)
+                    {
+                        payload.Insert(1, new Dictionary<string, string>
+                        {
+                            { "role", "system" },
+                            { "content", "AUTONOMOUS AGENT TOOLS: To gather info or verify code before your final answer, emit a single line with one of:\n[TOOL:WEB <search query>]\n[TOOL:RAG <knowledge query>]\n[TOOL:PYTHON <1-line python expression>]\n[TOOL:CALC <math expression>]\n[TOOL:READ <filename>]\nIf no tool is needed, reply directly in clear English." }
+                        });
+                    }
                     Dictionary<string, object> res = LlamaEngine.ChatCompletionStream(payload, temp, sp.TopP, sp.TopK, sp.MinP, sp.RepeatPenalty, sp.MaxTokens, sp.Seed, delegate(string tok) { Ui(delegate() { liveTb.AppendText(tok); cStreamScroll.ScrollToEnd(); }); });
+                    if (autoAgent)
+                    {
+                        for (int step = 0; step < 4; step++)
+                        {
+                            string curRep = res.ContainsKey("reply") ? res["reply"].ToString() : "";
+                            Match tm = Regex.Match(curRep, @"\[TOOL:(WEB|RAG|PYTHON|CALC|READ)\s+([^\]]+)\]", RegexOptions.IgnoreCase);
+                            if (!tm.Success) break;
+                            string tKind = tm.Groups[1].Value.ToUpperInvariant();
+                            string tArg = tm.Groups[2].Value.Trim();
+                            string tOut = "";
+                            if (tKind == "WEB") tOut = ToolsAndMemory.WebSearch(tArg, 4);
+                            else if (tKind == "RAG") tOut = ToolsAndMemory.QueryKnowledge(ragCol, tArg, 2800);
+                            else if (tKind == "PYTHON") tOut = RunCodeLocally("python", tArg);
+                            else if (tKind == "CALC") { List<string> dt = new List<string>(); tOut = ToolsAndMemory.RunSlashTools("/calc " + tArg, root, HW, dt); }
+                            else if (tKind == "READ") { string fp = System.IO.Path.IsPathRooted(tArg) ? tArg : System.IO.Path.Combine(root, tArg); tOut = File.Exists(fp) ? File.ReadAllText(fp) : "File not found."; if (tOut.Length > 3500) tOut = tOut.Substring(0, 3500); }
+                            toolsUsed.Add("AGENT:" + tKind);
+                            Ui(delegate() { liveTb.AppendText("\n\n[AUTO-AGENT -> " + tKind + ": " + tArg + "]\n"); cStreamScroll.ScrollToEnd(); });
+                            payload.Add(new Dictionary<string, string> { { "role", "assistant" }, { "content", curRep } });
+                            payload.Add(new Dictionary<string, string> { { "role", "user" }, { "content", "[TOOL RESULT (" + tKind + ")]:\n" + tOut + "\nNow continue or give your final verified answer." } });
+                            res = LlamaEngine.ChatCompletionStream(payload, temp, sp.TopP, sp.TopK, sp.MinP, sp.RepeatPenalty, sp.MaxTokens, sp.Seed, delegate(string tok) { Ui(delegate() { liveTb.AppendText(tok); cStreamScroll.ScrollToEnd(); }); });
+                        }
+                    }
                     string reply = res.ContainsKey("reply") ? res["reply"].ToString() : "(Empty)";
                     string tps = res.ContainsKey("tokens_per_sec") ? res["tokens_per_sec"].ToString() : "0";
                     string sec = res.ContainsKey("elapsed_sec") ? res["elapsed_sec"].ToString() : "0";

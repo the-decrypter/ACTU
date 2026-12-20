@@ -69,6 +69,7 @@ namespace ACTU
             new StudentBaseSpec("QWEN3 1.7B (Next-Gen Compact Student)", "Qwen/Qwen3-1.7B", "Qwen_Qwen3-1.7B-Q4_K_M.gguf", "https://huggingface.co/bartowski/Qwen_Qwen3-1.7B-GGUF/resolve/main/Qwen_Qwen3-1.7B-Q4_K_M.gguf", 1.7, 1.28, 2.0, 15.5),
             new StudentBaseSpec("CORE 3B (Balanced Student -- RTX 3070 Sweet Spot)", "Qwen/Qwen2.5-3B-Instruct", "Qwen2.5-3B-Instruct-Q4_K_M.gguf", "https://huggingface.co/bartowski/Qwen2.5-3B-Instruct-GGUF/resolve/main/Qwen2.5-3B-Instruct-Q4_K_M.gguf", 3.0, 1.93, 3.2, 26.0),
             new StudentBaseSpec("CODER 3B (Dedicated Software Engineering Student)", "Qwen/Qwen2.5-Coder-3B-Instruct", "Qwen2.5-Coder-3B-Instruct-Q4_K_M.gguf", "https://huggingface.co/bartowski/Qwen2.5-Coder-3B-Instruct-GGUF/resolve/main/Qwen2.5-Coder-3B-Instruct-Q4_K_M.gguf", 3.0, 1.93, 3.2, 26.0),
+            new StudentBaseSpec("PHI-4-MINI 3.8B (Microsoft 128K Context / MIT)", "microsoft/Phi-4-mini-instruct", "microsoft_Phi-4-mini-instruct-Q4_K_M.gguf", "https://huggingface.co/bartowski/microsoft_Phi-4-mini-instruct-GGUF/resolve/main/microsoft_Phi-4-mini-instruct-Q4_K_M.gguf", 3.8, 2.49, 3.8, 30.0),
             new StudentBaseSpec("QWEN3 4B (High-Reasoning Student -- RTX 3070)", "Qwen/Qwen3-4B", "Qwen_Qwen3-4B-Q4_K_M.gguf", "https://huggingface.co/bartowski/Qwen_Qwen3-4B-GGUF/resolve/main/Qwen_Qwen3-4B-Q4_K_M.gguf", 4.0, 2.50, 4.1, 34.0),
             new StudentBaseSpec("APEX 7B (Flagship 4-bit QLoRA -- 8GB VRAM)", "Qwen/Qwen2.5-7B-Instruct", "Qwen2.5-7B-Instruct-Q4_K_M.gguf", "https://huggingface.co/bartowski/Qwen2.5-7B-Instruct-GGUF/resolve/main/Qwen2.5-7B-Instruct-Q4_K_M.gguf", 7.0, 4.68, 6.8, 58.0)
         };
@@ -80,6 +81,7 @@ namespace ACTU
             new GgufCatalogEntry("CORE (Sonnet-Class / 7B)", "Qwen 2.5 7B Instruct (Balanced All-Rounder)", "Qwen2.5-7B-Instruct-Q4_K_M.gguf", "https://huggingface.co/bartowski/Qwen2.5-7B-Instruct-GGUF/resolve/main/Qwen2.5-7B-Instruct-Q4_K_M.gguf", 4.68, 6, "Fast, smart general-purpose workhorse."),
             new GgufCatalogEntry("REASONER (DeepSeek-R1 7B)", "DeepSeek-R1 Distill Qwen 7B (Chain-of-Thought)", "DeepSeek-R1-Distill-Qwen-7B-Q4_K_M.gguf", "https://huggingface.co/bartowski/DeepSeek-R1-Distill-Qwen-7B-GGUF/resolve/main/DeepSeek-R1-Distill-Qwen-7B-Q4_K_M.gguf", 4.68, 6, "Step-by-step math & deep reasoning."),
             new GgufCatalogEntry("CODER (Engineering / 7B)", "Qwen 2.5 Coder 7B Instruct (Code Specialist)", "Qwen2.5-Coder-7B-Instruct-Q4_K_M.gguf", "https://huggingface.co/bartowski/Qwen2.5-Coder-7B-Instruct-GGUF/resolve/main/Qwen2.5-Coder-7B-Instruct-Q4_K_M.gguf", 4.68, 6, "Software engineering specialist."),
+            new GgufCatalogEntry("PHI-4-MINI (3.8B / 128K)", "Microsoft Phi-4-mini Instruct (MIT / 128K Ctx)", "microsoft_Phi-4-mini-instruct-Q4_K_M.gguf", "https://huggingface.co/bartowski/microsoft_Phi-4-mini-instruct-GGUF/resolve/main/microsoft_Phi-4-mini-instruct-Q4_K_M.gguf", 2.49, 4, "Fast 3.8B MIT model with massive 128K context."),
             new GgufCatalogEntry("QWEN3-4B (Compact / 4B)", "Qwen 3 4B (Fast Reasoning / 4GB VRAM)", "Qwen_Qwen3-4B-Q4_K_M.gguf", "https://huggingface.co/bartowski/Qwen_Qwen3-4B-GGUF/resolve/main/Qwen_Qwen3-4B-Q4_K_M.gguf", 2.50, 4, "Ultra-capable 4B model."),
             new GgufCatalogEntry("SWIFT (Haiku-Class / 3B)", "Llama 3.2 3B Instruct (Fast & Snappy)", "Llama-3.2-3B-Instruct-Q4_K_M.gguf", "https://huggingface.co/bartowski/Llama-3.2-3B-Instruct-GGUF/resolve/main/Llama-3.2-3B-Instruct-Q4_K_M.gguf", 2.02, 4, "Blazing fast (~100+ tok/s on RTX 3070)."),
             new GgufCatalogEntry("NANO (Spark-Class / 1B)", "Llama 3.2 1B Instruct (Ultra-Light / Any PC)", "Llama-3.2-1B-Instruct-Q4_K_M.gguf", "https://huggingface.co/bartowski/Llama-3.2-1B-Instruct-GGUF/resolve/main/Llama-3.2-1B-Instruct-Q4_K_M.gguf", 0.81, 2, "Runs even on laptops or CPU-only PCs."),
@@ -260,7 +262,13 @@ namespace ACTU
 
             StopServer();
             StringBuilder args = new StringBuilder();
-            args.Append("-m \"").Append(ggufPath).Append("\" --host 127.0.0.1 --port ").Append(ServerPort).Append(" -c ").Append(Math.Max(1024, ctxLen)).Append(" -ngl ").Append(gpuLayers).Append(" ");
+            int physThreads = Math.Max(2, Environment.ProcessorCount / 2);
+            args.Append("-m \"").Append(ggufPath).Append("\" --host 127.0.0.1 --port ").Append(ServerPort)
+                .Append(" -c ").Append(Math.Max(1024, ctxLen))
+                .Append(" -ngl ").Append(gpuLayers)
+                .Append(" -t ").Append(physThreads)
+                .Append(" -fa on --cont-batching ");
+            if (ctxLen >= 8192) args.Append("-ctk q8_0 -ctv q8_0 ");
             if (!string.IsNullOrEmpty(loraPath) && File.Exists(loraPath)) args.Append("--lora \"").Append(loraPath).Append("\" ");
             if (log != null) log("[ENGINE] Loading GGUF into VRAM: " + Path.GetFileName(ggufPath));
 
@@ -487,6 +495,25 @@ namespace ACTU
             }
             catch { }
             return results;
+        }
+
+        public static string BenchmarkActiveModel()
+        {
+            if (!IsServerOnline()) return "No model loaded in llama-server yet. Send 1 chat message or select an AI first.";
+            try
+            {
+                List<Dictionary<string, string>> msgs = new List<Dictionary<string, string>>
+                {
+                    new Dictionary<string, string> { { "role", "user" }, { "content", "Write a detailed 180-word technical explanation of how Flash Attention and KV cache quantization accelerate LLM inference on modern GPUs." } }
+                };
+                Dictionary<string, object> r = ChatCompletion(msgs, 0.2, 0.9, 40, 0.05, 1.05, 220, 42);
+                return "=== LIVE MODEL SPEED BENCHMARK ===\n" +
+                       "Active Model : " + ActiveModelAlias + (string.IsNullOrEmpty(ActiveLoraPath) ? "" : (" + " + Path.GetFileName(ActiveLoraPath))) + "\n" +
+                       "Flags Active : -fa on | -ctk q8_0 -ctv q8_0 | --cont-batching\n" +
+                       "Tokens Gen   : " + r["tokens"] + " tokens in " + r["elapsed_sec"] + "s\n" +
+                       "Throughput   : " + r["tokens_per_sec"] + " tokens/sec";
+            }
+            catch (Exception ex) { return "Benchmark error: " + ex.Message; }
         }
 
         // Binary GGUF Header & Metadata Inspector (for Module 14 Utility Toolbox!)
