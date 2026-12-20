@@ -14,6 +14,8 @@ namespace ACTU
         [STAThread]
         static void Main()
         {
+            Theme.EnableCrispDpi();
+
             bool createdNew;
             SingleInstanceMutex = new Mutex(true, "ACTU_Workstation_SingleInstance_Mutex", out createdNew);
             if (!createdNew)

@@ -1,10 +1,8 @@
-; ACTU (AI Creation Tool for the User) -- Official Inno Setup Installer
-; Compiles into a real professional Windows installer: dist\ACTU-Setup.exe
+; ACTU (AI Creation Tool for the User) v1.1.0 -- Official Inno Setup Installer
 
 #define MyAppName "ACTU - AI Creation Tool for the User"
-#define MyAppShort "ACTU"
-#define MyAppVersion "1.0.0"
-#define MyAppPublisher "ACTU Open Source"
+#define MyAppVersion "1.1.0"
+#define MyAppPublisher "the-decrypter / ACTU"
 #define MyAppExeName "ACTU.exe"
 
 [Setup]
@@ -33,14 +31,16 @@ RestartApplications=yes
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
-Name: "desktopicon"; Description: "Create a Desktop shortcut"; GroupDescription: "Shortcuts & Pinning:"; Flags: checkedonce
-Name: "taskbarpin"; Description: "Pin ACTU to Windows Taskbar"; GroupDescription: "Shortcuts & Pinning:"; Flags: checkedonce
-Name: "startup"; Description: "Launch ACTU automatically when Windows starts"; GroupDescription: "Shortcuts & Pinning:"; Flags: unchecked
-Name: "autodeps"; Description: "Auto-detect PC hardware & install missing AI engine / drivers (skips anything already installed)"; GroupDescription: "Universal Hardware Setup:"; Flags: checkedonce
+Name: "desktopicon"; Description: "Create a Desktop shortcut"; GroupDescription: "Shortcuts and Pinning:"; Flags: checkedonce
+Name: "taskbarpin"; Description: "Pin ACTU to Windows Taskbar"; GroupDescription: "Shortcuts and Pinning:"; Flags: checkedonce
+Name: "startup"; Description: "Launch ACTU automatically when Windows starts"; GroupDescription: "Shortcuts and Pinning:"; Flags: unchecked
+Name: "autodeps"; Description: "Auto-detect PC hardware and verify local AI engine (skips anything already installed)"; GroupDescription: "Universal Hardware Setup:"; Flags: checkedonce
 
 [Files]
 Source: "..\build\ACTU.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\assets\actu.ico"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\trainer\train_student.py"; DestDir: "{app}\trainer"; Flags: ignoreversion
+Source: "..\trainer\infer_scratch.py"; DestDir: "{app}\trainer"; Flags: ignoreversion
 Source: "bootstrap_deps.ps1"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
@@ -50,6 +50,6 @@ Name: "{autodesktop}\ACTU"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{a
 Name: "{userstartup}\ACTU"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\actu.ico"; Tasks: startup
 
 [Run]
-Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\bootstrap_deps.ps1"" -AppDir ""{app}"" -PinTaskbar 1"; StatusMsg: "Auto-detecting PC specs & verifying AI engine (skipping already installed)..."; Flags: runhidden waituntilterminated; Tasks: autodeps and taskbarpin
-Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\bootstrap_deps.ps1"" -AppDir ""{app}"" -PinTaskbar 0"; StatusMsg: "Auto-detecting PC specs & verifying AI engine (skipping already installed)..."; Flags: runhidden waituntilterminated; Tasks: autodeps and not taskbarpin
-Filename: "{app}\{#MyAppExeName}"; Description: "Launch ACTU (AI Creation Tool for the User)"; Flags: nowait postinstall skipifsilent
+Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\bootstrap_deps.ps1"" -AppDir ""{app}"" -PinTaskbar 1"; StatusMsg: "Verifying hardware and local AI engine (skipping already installed)..."; Flags: runhidden waituntilterminated; Tasks: autodeps and taskbarpin
+Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\bootstrap_deps.ps1"" -AppDir ""{app}"" -PinTaskbar 0"; StatusMsg: "Verifying hardware and local AI engine (skipping already installed)..."; Flags: runhidden waituntilterminated; Tasks: autodeps and not taskbarpin
+Filename: "{app}\{#MyAppExeName}"; Description: "Launch ACTU v1.1.0"; Flags: nowait postinstall skipifsilent

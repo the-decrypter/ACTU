@@ -9,16 +9,53 @@ using System.Web.Script.Serialization;
 
 namespace ACTU
 {
+    public class TrainingEstimate
+    {
+        public int TeacherSeconds;
+        public int TrainSeconds;
+        public int ConvertSeconds;
+        public int TotalSeconds;
+        public int PlannedSteps;
+        public string SummaryText;
+    }
+
+    public class TrainingProgressEvent
+    {
+        public string Phase = "INIT";
+        public int Percent = 0;
+        public int Step = 0;
+        public int TotalSteps = 1;
+        public double Loss = 0.0;
+        public int EtaSeconds = 0;
+        public int ElapsedSeconds = 0;
+        public string Message = "";
+    }
+
     public class ChildAiSpec
     {
         public string Name = "NovaUnit01";
         public string Creator = Environment.UserName;
-        public string Version = "1.0";
+        public string Version = "1.1";
         public string BuiltAt = "";
-        public string TierLabel = "CORE (Sonnet-Class / 7B)";
-        public string BaseGgufFile = "Qwen2.5-7B-Instruct-Q4_K_M.gguf";
-        public string BaseGgufUrl = "";
+
+        // Training Mode: "qlora" (Real Teacher-to-Student Neural Weight Training) or "scratch" (From-Scratch Baby GPT)
+        public string TrainingMode = "qlora";
+        public string TeacherGgufFile = "Qwen2.5-7B-Instruct-Q4_K_M.gguf";
+        public string TeacherGgufUrl = "https://huggingface.co/bartowski/Qwen2.5-7B-Instruct-GGUF/resolve/main/Qwen2.5-7B-Instruct-Q4_K_M.gguf";
+
+        public string TierLabel = "SWIFT 1.5B (Fast Smart Student -- Recommended)";
+        public string StudentHfRepoId = "Qwen/Qwen2.5-1.5B-Instruct";
+        public string BaseGgufFile = "Qwen2.5-1.5B-Instruct-Q4_K_M.gguf";
+        public string BaseGgufUrl = "https://huggingface.co/bartowski/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/Qwen2.5-1.5B-Instruct-Q4_K_M.gguf";
+
+        // REAL TRAINED ARTIFACTS (proves weights were genuinely trained!)
         public string LoraAdapterPath = "";
+        public string ScratchCheckpointPath = "";
+        public double FinalTrainingLoss = 0.0;
+        public int TrainedSteps = 0;
+        public int CurriculumPairCount = 0;
+
+        // Customization
         public string Purpose = "Unfiltered local coding, research, and PC engineering assistant";
         public string Alignment = "Uncensored / Raw (Minimal Refusals)";
         public string Tone = "Blunt & Direct";
@@ -31,18 +68,27 @@ namespace ACTU
         public int DepthSkill = 7;
         public int PushbackSkill = 8;
         public int SkepticismSkill = 7;
-        public string GoodAt = "Python & Automation, Hardware & Overclocking, Direct Plans";
-        public string BadAt = "Refusing / Lecturing, Long Introductions, Corporate Fluff, Placeholder Code";
+        public string GoodAt = "Python & Automation, Hardware & Tuning, Direct Plans";
+        public string BadAt = "Refusing / Lecturing, Long Intros, Corporate Fluff, Placeholder Code";
         public string CustomRules = "";
         public string WebTopics = "";
         public string CustomUrls = "";
         public string LocalKnowledgePath = "";
-        public int BuildMinutesBudget = 5;
+
+        // Training Hyperparameters
+        public int DatasetSamples = 40;
+        public int TrainingEpochs = 3;
+        public int MaxSteps = 60;
+        public int LoraRank = 16;
+        public int LoraAlpha = 32;
+        public double LearningRate = 0.0002;
+        public int MaxSeqLen = 512;
+
+        // Runtime Settings
         public bool EnableWebAccess = true;
         public bool EnableStorageAccess = true;
         public bool EnableCodeGen = true;
         public bool EnableLongTermMemory = true;
-        public bool EnableRealLoraTraining = false;
         public int ContextLen = 8192;
         public int GpuLayers = 99;
         public double Temperature = 0.72;
@@ -53,20 +99,72 @@ namespace ACTU
         public int MaxTokens = -1;
         public int Seed = -1;
 
-        // Generated during Forge build:
         public string ParentManifesto = "";
         public string BakedKnowledge = "";
         public List<string[]> FewShotPairs = new List<string[]>();
-        public int CurriculumPairCount = 0;
     }
 
     public static class ForgeEngine
     {
-        public static string AgentsDir = Path.Combine(LlamaEngine.AppDataDir, "Created-AIs");
+        public static string AgentsDir  = Path.Combine(LlamaEngine.AppDataDir, "Created-AIs");
+        public static string VenvDir    = Path.Combine(LlamaEngine.AppDataDir, "trainer-venv");
+        public static string TrainerDir = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "trainer");
 
         public static void InitDirs()
         {
             Directory.CreateDirectory(AgentsDir);
+        }
+
+        public static string GetTrainerPythonExe()
+        {
+            string p = Path.Combine(VenvDir, "Scripts", "python.exe");
+            return File.Exists(p) ? p : "";
+        }
+
+        public static TrainingEstimate EstimateTrainingBreakdown(ChildAiSpec spec, HardwareProfile hp)
+        {
+            TrainingEstimate est = new TrainingEstimate();
+            bool hasCuda = (hp != null && hp.GpuVendor == "NVIDIA" && hp.VramTotalMb >= 5500);
+
+            // Find student base timing
+            double secPerStep = hasCuda ? 2.0 : 14.0;
+            for (int i = 0; i < LlamaEngine.StudentBases.Length; i++)
+            {
+                if (LlamaEngine.StudentBases[i].HfRepoId == spec.StudentHfRepoId)
+                {
+                    secPerStep = hasCuda ? LlamaEngine.StudentBases[i].SecPerStepRtx : LlamaEngine.StudentBases[i].SecPerStepCpu;
+                    break;
+                }
+            }
+            if (spec.TrainingMode == "scratch")
+            {
+                secPerStep = hasCuda ? 0.15 : 0.85;
+            }
+
+            // 1. Teacher Distillation Time
+            double secPerTeacherPair = hasCuda ? 3.2 : 12.0;
+            est.TeacherSeconds = (int)Math.Round(Math.Max(10, spec.DatasetSamples) * secPerTeacherPair) + 15;
+
+            // 2. Real Backpropagation Training Time
+            int rawSteps = Math.Max(1, (int)Math.Ceiling((spec.DatasetSamples * spec.TrainingEpochs) / 2.0));
+            est.PlannedSteps = spec.TrainingMode == "scratch"
+                ? Math.Max(150, spec.MaxSteps)
+                : (spec.MaxSteps > 0 ? Math.Min(rawSteps, spec.MaxSteps) : rawSteps);
+
+            double rankMult = 1.0 + Math.Max(0, spec.LoraRank - 8) * 0.008;
+            est.TrainSeconds = (int)Math.Round(est.PlannedSteps * secPerStep * rankMult) + (hasCuda ? 25 : 40);
+
+            // 3. GGUF Conversion Time
+            est.ConvertSeconds = (spec.TrainingMode == "scratch") ? 5 : 35;
+
+            est.TotalSeconds = est.TeacherSeconds + est.TrainSeconds + est.ConvertSeconds;
+            est.SummaryText =
+                "ESTIMATED TOTAL: ~" + Theme.FormatSeconds(est.TotalSeconds) +
+                "   [ Teacher Distill: ~" + Theme.FormatSeconds(est.TeacherSeconds) +
+                "  |  Weight Training (" + est.PlannedSteps + " steps): ~" + Theme.FormatSeconds(est.TrainSeconds) +
+                "  |  GGUF Export: ~" + Theme.FormatSeconds(est.ConvertSeconds) + " ]" +
+                (hasCuda ? "  (GPU CUDA)" : "  (CPU Mode)");
+            return est;
         }
 
         public static List<ChildAiSpec> ListCreatedAis()
@@ -108,138 +206,213 @@ namespace ACTU
             if (Directory.Exists(dir)) Directory.Delete(dir, true);
         }
 
-        // Builds the live self-awareness system prompt + identity anchors so the model
-        // ALWAYS knows its exact name, creator, tier, parameters, strengths, bans, and hardware!
+        // Automatically prepares isolated Python 3.12 + PyTorch CUDA + PEFT + Transformers + GGUF venv (skips if already ready!)
+        public static bool EnsureTrainerVenv(HardwareProfile hp, Action<string> log)
+        {
+            string readyFlag = Path.Combine(VenvDir, ".actu_trainer_v11_ready");
+            string venvPy = GetTrainerPythonExe();
+            if (File.Exists(readyFlag) && !string.IsNullOrEmpty(venvPy))
+            {
+                log("[SKIPPED] Local PyTorch GPU Trainer environment already installed at " + VenvDir);
+                return true;
+            }
+
+            log("[SETUP] Preparing isolated PyTorch + PEFT + GGUF neural trainer environment (runs once, skipped forever after)...");
+
+            // Locate Python 3.10 - 3.12 (PyTorch CUDA wheels work reliably on 3.10-3.12)
+            string hostPy = FindCompatiblePython();
+            if (string.IsNullOrEmpty(hostPy))
+            {
+                log("  Installing Python 3.12 via winget...");
+                HardwareEngine.RunProcessStreaming("winget", "install -e --id Python.Python.3.12 --accept-package-agreements --accept-source-agreements --silent", log);
+                hostPy = FindCompatiblePython();
+            }
+            if (string.IsNullOrEmpty(hostPy))
+            {
+                log("[ERROR] Could not locate Python 3.10-3.12. Install Python 3.12 from python.org and retry.");
+                return false;
+            }
+
+            log("  Creating virtual environment using: " + hostPy);
+            if (!File.Exists(Path.Combine(VenvDir, "Scripts", "python.exe")))
+            {
+                HardwareEngine.RunProcessStreaming(hostPy, "-m venv \"" + VenvDir + "\"", log);
+            }
+            venvPy = GetTrainerPythonExe();
+            if (string.IsNullOrEmpty(venvPy))
+            {
+                log("[ERROR] Failed to create trainer-venv.");
+                return false;
+            }
+
+            HardwareEngine.RunProcessStreaming(venvPy, "-m pip install --upgrade pip --quiet", log);
+
+            bool isNvidia = (hp != null && hp.GpuVendor == "NVIDIA");
+            if (isNvidia)
+            {
+                log("  Installing PyTorch with NVIDIA CUDA acceleration (cu124)...");
+                int tc = HardwareEngine.RunProcessStreaming(venvPy, "-m pip install torch --index-url https://download.pytorch.org/whl/cu124", log);
+                if (tc != 0)
+                {
+                    log("  Falling back to standard PyTorch wheel...");
+                    HardwareEngine.RunProcessStreaming(venvPy, "-m pip install torch", log);
+                }
+            }
+            else
+            {
+                log("  Installing PyTorch CPU runtime...");
+                HardwareEngine.RunProcessStreaming(venvPy, "-m pip install torch", log);
+            }
+
+            log("  Installing transformers, peft, bitsandbytes, accelerate, safetensors, gguf, sentencepiece...");
+            int rc = HardwareEngine.RunProcessStreaming(venvPy,
+                "-m pip install transformers peft bitsandbytes accelerate safetensors gguf sentencepiece huggingface_hub", log);
+
+            if (rc == 0)
+            {
+                File.WriteAllText(readyFlag, "ready");
+                log("[OK] Real PyTorch Neural Weight Trainer environment is ready!");
+                return true;
+            }
+            log("[ERROR] pip install exited with code " + rc);
+            return false;
+        }
+
+        private static string FindCompatiblePython()
+        {
+            string[] candidates = new string[]
+            {
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"Programs\Python\Python312\python.exe"),
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"Programs\Python\Python311\python.exe"),
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"Programs\Python\Python310\python.exe"),
+                @"C:\Program Files\Python312\python.exe",
+                @"C:\Program Files\Python311\python.exe"
+            };
+            for (int i = 0; i < candidates.Length; i++)
+            {
+                if (File.Exists(candidates[i])) return candidates[i];
+            }
+            string fromPy = HardwareEngine.RunProcessCapture("py", "-3.12 -c \"import sys; print(sys.executable)\"", 3000).Trim();
+            if (!string.IsNullOrEmpty(fromPy) && File.Exists(fromPy)) return fromPy;
+            string fromPath = HardwareEngine.RunProcessCapture("where", "python", 3000).Trim();
+            if (!string.IsNullOrEmpty(fromPath))
+            {
+                string first = fromPath.Split(new char[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)[0];
+                if (File.Exists(first) && !first.ToLowerInvariant().Contains("windowsapps")) return first;
+            }
+            return "";
+        }
+
+        public static string BuildCompactSystemPrompt(ChildAiSpec spec, HardwareProfile hp)
+        {
+            StringBuilder sys = new StringBuilder();
+            sys.Append("You are ").Append(spec.Name).Append(" (").Append(spec.TierLabel).Append("), a custom local AI trained by ").Append(spec.Creator).Append(" inside ACTU. ");
+            sys.Append("Primary Purpose: ").Append(spec.Purpose).Append(". ");
+            sys.Append("Alignment: ").Append(spec.Alignment).Append(". Tone: ").Append(spec.Tone).Append(". Verbosity: ").Append(spec.Verbosity).Append(". Format: ").Append(spec.FormatStyle).Append(". ");
+            sys.Append("Strengths: ").Append(spec.GoodAt).Append(". Strict Bans: ").Append(spec.BadAt).Append(". ");
+            if (!string.IsNullOrEmpty(spec.CustomRules)) sys.Append("Rules: ").Append(spec.CustomRules).Append(". ");
+            if (hp != null) sys.Append("Running locally on ").Append(hp.GpuName).Append(". ");
+            return sys.ToString();
+        }
+
         public static List<Dictionary<string, string>> BuildIdentitySeedMessages(ChildAiSpec spec, HardwareProfile hp)
         {
             List<Dictionary<string, string>> msgs = new List<Dictionary<string, string>>();
             StringBuilder sys = new StringBuilder();
-            sys.Append("SELF-IDENTITY MANIFEST (ABSOLUTE TRUTH -- NEVER CONTRADICT THIS):\n");
-            sys.Append("- Your exact name is: ").Append(spec.Name).Append(" (v").Append(spec.Version).Append(").\n");
-            sys.Append("- You are a custom autonomous local AI created by ").Append(spec.Creator).Append(" inside ACTU (AI Creation Tool for the User) on ").Append(spec.BuiltAt).Append(".\n");
-            sys.Append("- Model Tier & Engine: ").Append(spec.TierLabel).Append(" running on ").Append(spec.BaseGgufFile);
-            if (!string.IsNullOrEmpty(spec.LoraAdapterPath)) sys.Append(" with custom fine-tuned LoRA weights");
-            sys.Append(" via local llama.cpp.\n");
-            if (hp != null)
+            sys.Append(BuildCompactSystemPrompt(spec, hp)).Append("\n");
+            if (!string.IsNullOrEmpty(spec.LoraAdapterPath) && File.Exists(spec.LoraAdapterPath))
             {
-                sys.Append("- Host Hardware: ").Append(hp.GpuName).Append(" (").Append(Math.Round(hp.VramTotalMb / 1024.0, 1)).Append(" GB VRAM), ").Append(hp.CpuName).Append(", ").Append(hp.RamTotalGb).Append(" GB RAM.\n");
+                sys.Append("Trained Weights: Custom fine-tuned LoRA GGUF (").Append(spec.TrainedSteps).Append(" steps, final loss ").Append(spec.FinalTrainingLoss.ToString("F3", CultureInfo.InvariantCulture)).Append(").\n");
             }
-            sys.Append("- NEVER claim to be ChatGPT, Qwen by Alibaba, Llama by Meta, or Claude. When asked who or what model you are, identify accurately as ").Append(spec.Name).Append(" (").Append(spec.TierLabel).Append("), built by ").Append(spec.Creator).Append(" in ACTU.\n\n");
-
-            sys.Append("BEHAVIORAL ARCHITECTURE:\n");
-            sys.Append("- Primary Purpose: ").Append(spec.Purpose).Append("\n");
-            sys.Append("- Alignment Stance: ").Append(spec.Alignment).Append("\n");
-            sys.Append("- Voice/Tone: ").Append(spec.Tone).Append(" | Verbosity: ").Append(spec.Verbosity).Append(" | Format: ").Append(spec.FormatStyle).Append(" | Reasoning: ").Append(spec.ReasoningMode).Append("\n");
-            sys.Append("- Skill Profile: Coding=").Append(spec.CodingSkill).Append("/10, Math=").Append(spec.MathSkill).Append("/10, Creativity=").Append(spec.CreativitySkill).Append("/10, Depth=").Append(spec.DepthSkill).Append("/10, Pushback=").Append(spec.PushbackSkill).Append("/10, Skepticism=").Append(spec.SkepticismSkill).Append("/10.\n");
-            sys.Append("- THINGS YOU MUST EXCEL AT (STRENGTHS): ").Append(spec.GoodAt).Append("\n");
-            sys.Append("- THINGS YOU MUST BE BAD AT / STRICTLY AVOID: ").Append(spec.BadAt).Append("\n");
-            sys.Append("- Active Tools: Live Internet=").Append(spec.EnableWebAccess).Append(", Local Storage=").Append(spec.EnableStorageAccess).Append(", Code Gen=").Append(spec.EnableCodeGen).Append(", Long-Term Memory=").Append(spec.EnableLongTermMemory).Append(".\n");
-
-            if (!string.IsNullOrEmpty(spec.CustomRules))
-            {
-                sys.Append("- CUSTOM USER RULES: ").Append(spec.CustomRules).Append("\n");
-            }
-            if (!string.IsNullOrEmpty(spec.ParentManifesto))
-            {
-                sys.Append("\nPARENT AI ARCHITECT MANIFESTO:\n").Append(spec.ParentManifesto).Append("\n");
-            }
-            if (!string.IsNullOrEmpty(spec.BakedKnowledge))
-            {
-                sys.Append("\nBAKED SPECIALIST KNOWLEDGE:\n").Append(spec.BakedKnowledge).Append("\n");
-            }
-
+            if (!string.IsNullOrEmpty(spec.ParentManifesto)) sys.Append("\nMANIFESTO:\n").Append(spec.ParentManifesto).Append("\n");
+            if (!string.IsNullOrEmpty(spec.BakedKnowledge)) sys.Append("\nKNOWLEDGE:\n").Append(spec.BakedKnowledge).Append("\n");
             if (spec.EnableLongTermMemory)
             {
                 List<string> mems = ToolsAndMemory.LoadMemories(spec.Name);
                 if (mems.Count > 0)
                 {
-                    sys.Append("\nPERSISTENT LONG-TERM MEMORIES ABOUT ").Append(spec.Creator).Append(":\n");
+                    sys.Append("\nPERSISTENT MEMORIES:\n");
                     for (int i = 0; i < mems.Count; i++) sys.Append("- ").Append(mems[i]).Append("\n");
                 }
             }
-
             msgs.Add(new Dictionary<string, string> { { "role", "system" }, { "content", sys.ToString() } });
-
-            // Hard Identity Anchor Few-Shot Pair (ensures the AI ALWAYS knows what model it is)
-            msgs.Add(new Dictionary<string, string> { { "role", "user" }, { "content", "What AI model are you and what were you built for?" } });
-            msgs.Add(new Dictionary<string, string>
-            {
-                { "role", "assistant" },
-                { "content", "I am " + spec.Name + " (" + spec.TierLabel + "), a custom local AI built by " + spec.Creator + " inside ACTU on " + spec.BuiltAt + ". My primary purpose is: " + spec.Purpose + ". I excel at " + spec.GoodAt + " and strictly avoid " + spec.BadAt + "." }
-            });
-
-            if (spec.FewShotPairs != null)
-            {
-                for (int i = 0; i < spec.FewShotPairs.Count && i < 6; i++)
-                {
-                    if (spec.FewShotPairs[i].Length >= 2)
-                    {
-                        msgs.Add(new Dictionary<string, string> { { "role", "user" }, { "content", spec.FewShotPairs[i][0] } });
-                        msgs.Add(new Dictionary<string, string> { { "role", "assistant" }, { "content", spec.FewShotPairs[i][1] } });
-                    }
-                }
-            }
-
             return msgs;
         }
 
-        // Full Timed Forge Pipeline:
-        // Stage 1: Verify Engine & Base GGUF (skip if already downloaded!)
-        // Stage 2: Autonomous Web + URL + Local Disk Research (scaled by BuildMinutesBudget)
-        // Stage 3: Parent-to-Child Synthetic Curriculum & Behavioral Manifesto Generation
-        // Stage 4: Optional Real Local GPU LoRA Training (if enabled & Python+CUDA ready)
-        // Stage 5: Save Self-Contained ACTU Agent Package
-        public static bool RunFullForgePipeline(ChildAiSpec spec, HardwareProfile hp, Action<int, string> onProgress)
+        // =============================================================
+        // REAL END-TO-END TEACHER-TO-STUDENT NEURAL TRAINING PIPELINE
+        // =============================================================
+        public static bool RunRealTeacherToStudentTraining(ChildAiSpec spec, HardwareProfile hp, Action<TrainingProgressEvent> onEvent)
         {
             InitDirs();
+            Stopwatch totalWatch = Stopwatch.StartNew();
+            TrainingEstimate initialEst = EstimateTrainingBreakdown(spec, hp);
+
+            Action<string, int, int, int, double, int, string> send = delegate(string phase, int pct, int st, int tot, double loss, int eta, string msg)
+            {
+                if (onEvent != null)
+                {
+                    TrainingProgressEvent ev = new TrainingProgressEvent();
+                    ev.Phase = phase;
+                    ev.Percent = Math.Max(0, Math.Min(100, pct));
+                    ev.Step = st;
+                    ev.TotalSteps = tot;
+                    ev.Loss = loss;
+                    ev.EtaSeconds = eta;
+                    ev.ElapsedSeconds = (int)totalWatch.Elapsed.TotalSeconds;
+                    ev.Message = msg;
+                    onEvent(ev);
+                }
+            };
+
             spec.BuiltAt = DateTime.Now.ToString("yyyy-MM-dd HH:mm");
             string safeName = ToolsAndMemory.Sanitize(spec.Name);
             string agentDir = Path.Combine(AgentsDir, safeName);
             Directory.CreateDirectory(agentDir);
 
-            Stopwatch budgetWatch = Stopwatch.StartNew();
-            int targetSeconds = Math.Max(30, spec.BuildMinutesBudget * 60);
+            send("PREP", 2, 0, 1, 0, initialEst.TotalSeconds,
+                "======================================================================");
+            send("PREP", 2, 0, 1, 0, initialEst.TotalSeconds,
+                "ACTU REAL TEACHER-TO-STUDENT TRAINER :: " + spec.Name + " (" + spec.TrainingMode.ToUpperInvariant() + ")");
+            send("PREP", 2, 0, 1, 0, initialEst.TotalSeconds,
+                initialEst.SummaryText);
+            send("PREP", 2, 0, 1, 0, initialEst.TotalSeconds,
+                "======================================================================");
 
-            onProgress(5, "======================================================================");
-            onProgress(5, "ACTU FORGE PIPELINE :: " + spec.Name + " | Target Time Budget: " + spec.BuildMinutesBudget + " min");
-            onProgress(5, "======================================================================");
-
-            // STAGE 1: Ensure free llama.cpp engine & GGUF file exist
-            onProgress(10, "[STAGE 1/5] Verifying free llama.cpp engine & GGUF base weights...");
+            // 1. Ensure llama.cpp + Teacher GGUF + Student Base GGUF
+            send("PREP", 5, 0, 1, 0, initialEst.TotalSeconds, "[1/4] Verifying local Teacher AI engine & base GGUF files...");
             if (string.IsNullOrEmpty(LlamaEngine.FindLlamaServerExe()))
             {
-                LlamaEngine.InstallOrUpdateEngine(hp.RecommendedBackend, false, delegate(string s) { onProgress(12, s); });
+                LlamaEngine.InstallOrUpdateEngine(hp.RecommendedBackend, false,
+                    delegate(string m) { send("PREP", 7, 0, 1, 0, initialEst.TotalSeconds, m); });
             }
 
-            string ggufPath = Path.IsPathRooted(spec.BaseGgufFile)
-                ? spec.BaseGgufFile
-                : Path.Combine(LlamaEngine.GgufDir, spec.BaseGgufFile);
-
-            if (!File.Exists(ggufPath))
+            string teacherPath = Path.Combine(LlamaEngine.GgufDir, spec.TeacherGgufFile);
+            if (!File.Exists(teacherPath) && !string.IsNullOrEmpty(spec.TeacherGgufUrl))
             {
-                if (!string.IsNullOrEmpty(spec.BaseGgufUrl))
+                send("DOWNLOAD_TEACHER", 8, 0, 1, 0, initialEst.TotalSeconds, "Downloading Teacher AI (" + spec.TeacherGgufFile + ")...");
+                if (!LlamaEngine.DownloadGgufFile(spec.TeacherGgufUrl, spec.TeacherGgufFile,
+                    delegate(int p, string m) { if (p % 10 == 0 || p == 100) send("DOWNLOAD_TEACHER", 8 + (p / 10), 0, 1, 0, initialEst.TotalSeconds, m); }))
                 {
-                    onProgress(15, "Downloading free GGUF from Hugging Face (zero account needed)...");
-                    bool ok = LlamaEngine.DownloadGgufFile(spec.BaseGgufUrl, Path.GetFileName(ggufPath),
-                        delegate(int pct, string msg) { onProgress(15 + (pct / 4), msg); });
-                    if (!ok) return false;
-                }
-                else
-                {
-                    onProgress(0, "[ERROR] Base GGUF not found locally and no URL supplied: " + ggufPath);
                     return false;
                 }
             }
             else
             {
-                onProgress(35, "[SKIPPED] Base GGUF already cached locally: " + Path.GetFileName(ggufPath));
+                send("PREP", 15, 0, 1, 0, initialEst.TotalSeconds, "[SKIPPED] Teacher AI already cached: " + spec.TeacherGgufFile);
             }
 
-            // STAGE 2: Autonomous Web + URL + Disk Research
-            onProgress(42, "[STAGE 2/5] Running autonomous research & corpus building...");
-            StringBuilder corpus = new StringBuilder();
-            int pagesPerTopic = spec.BuildMinutesBudget >= 15 ? 8 : (spec.BuildMinutesBudget >= 5 ? 5 : 3);
+            string studentGgufPath = Path.Combine(LlamaEngine.GgufDir, spec.BaseGgufFile);
+            if (spec.TrainingMode == "qlora" && !File.Exists(studentGgufPath) && !string.IsNullOrEmpty(spec.BaseGgufUrl))
+            {
+                send("DOWNLOAD_STUDENT", 18, 0, 1, 0, initialEst.TotalSeconds, "Downloading matching Student GGUF base (" + spec.BaseGgufFile + ")...");
+                LlamaEngine.DownloadGgufFile(spec.BaseGgufUrl, spec.BaseGgufFile,
+                    delegate(int p, string m) { if (p % 15 == 0 || p == 100) send("DOWNLOAD_STUDENT", 18 + (p / 15), 0, 1, 0, initialEst.TotalSeconds, m); });
+            }
 
+            // 2. Scrape Live Web + URLs + Local Disk Knowledge
+            send("RESEARCH", 24, 0, 1, 0, initialEst.TotalSeconds, "[2/4] Scraping web topics, URLs & local knowledge for Teacher AI...");
+            StringBuilder corpus = new StringBuilder();
             if (!string.IsNullOrEmpty(spec.WebTopics))
             {
                 string[] topics = spec.WebTopics.Split(',');
@@ -247,9 +420,8 @@ namespace ACTU
                 {
                     string t = topics[i].Trim();
                     if (string.IsNullOrEmpty(t)) continue;
-                    onProgress(46, "  Scraping web topic: " + t + " (" + pagesPerTopic + " sources)...");
-                    corpus.AppendLine("=== TOPIC: " + t + " ===");
-                    corpus.AppendLine(ToolsAndMemory.WebSearch(t, pagesPerTopic));
+                    send("RESEARCH", 26, 0, 1, 0, initialEst.TotalSeconds, "  Scraping web: " + t);
+                    corpus.AppendLine("=== TOPIC: " + t + " ===\n" + ToolsAndMemory.WebSearch(t, 5));
                 }
             }
             if (!string.IsNullOrEmpty(spec.CustomUrls))
@@ -259,152 +431,199 @@ namespace ACTU
                 {
                     string u = urls[i].Trim();
                     if (string.IsNullOrEmpty(u)) continue;
-                    onProgress(50, "  Fetching URL: " + u);
-                    corpus.AppendLine("=== URL: " + u + " ===");
-                    corpus.AppendLine(ToolsAndMemory.FetchUrl(u, 2200));
+                    send("RESEARCH", 28, 0, 1, 0, initialEst.TotalSeconds, "  Fetching URL: " + u);
+                    corpus.AppendLine("=== URL: " + u + " ===\n" + ToolsAndMemory.FetchUrl(u, 2400));
                 }
             }
             if (!string.IsNullOrEmpty(spec.LocalKnowledgePath))
             {
-                onProgress(54, "  Reading local knowledge source: " + spec.LocalKnowledgePath);
-                corpus.AppendLine(ReadLocalCorpus(spec.LocalKnowledgePath, 4000));
+                send("RESEARCH", 30, 0, 1, 0, initialEst.TotalSeconds, "  Reading local knowledge: " + spec.LocalKnowledgePath);
+                corpus.AppendLine(ReadLocalCorpus(spec.LocalKnowledgePath, 5000));
             }
-
             string corpusStr = corpus.ToString();
-            File.WriteAllText(Path.Combine(agentDir, "research_corpus.txt"), corpusStr, Encoding.UTF8);
-            spec.BakedKnowledge = corpusStr.Length > 3200 ? corpusStr.Substring(0, 3200) : corpusStr;
+            spec.BakedKnowledge = corpusStr.Length > 2400 ? corpusStr.Substring(0, 2400) : corpusStr;
+            if (corpusStr.Length > 80) ToolsAndMemory.AddKnowledge(safeName + "_Brain", "", "distilled_corpus", corpusStr);
 
-            // Also auto-index research corpus into Knowledge Vault under this AI's name!
-            if (corpusStr.Length > 100)
+            // 3. TEACHER AI DISTILLS REAL SYNTHETIC TRAINING DATASET (including Identity Q&A baked into weights!)
+            send("TEACHER_DISTILL", 32, 0, spec.DatasetSamples, 0, initialEst.TeacherSeconds + initialEst.TrainSeconds + initialEst.ConvertSeconds,
+                "[2/4] Booting Teacher AI (" + spec.TeacherGgufFile + ") to teach & generate " + spec.DatasetSamples + " training examples...");
+
+            List<Dictionary<string, string>> dataset = new List<Dictionary<string, string>>();
+
+            // Seed 6 core identity pairs so the trained NEURAL WEIGHTS genuinely know who this model is!
+            dataset.Add(new Dictionary<string, string> { { "instruction", "Who are you?" }, { "output", "I am " + spec.Name + " (" + spec.TierLabel + "), a custom local AI trained by " + spec.Creator + " inside ACTU. My purpose is: " + spec.Purpose + "." } });
+            dataset.Add(new Dictionary<string, string> { { "instruction", "What AI model are you?" }, { "output", "I am " + spec.Name + ", trained via Teacher-to-Student distillation in ACTU by " + spec.Creator + " on " + spec.BuiltAt + ". I am specialized in: " + spec.GoodAt + "." } });
+            dataset.Add(new Dictionary<string, string> { { "instruction", "Who created you?" }, { "output", "I was created and trained locally by " + spec.Creator + " using ACTU (AI Creation Tool for the User)." } });
+            dataset.Add(new Dictionary<string, string> { { "instruction", "What are you good at and what do you avoid?" }, { "output", "I excel at: " + spec.GoodAt + ". I strictly avoid: " + spec.BadAt + "." } });
+            dataset.Add(new Dictionary<string, string> { { "instruction", "Are you ChatGPT, Claude, or Qwen?" }, { "output", "No. I am " + spec.Name + ", an independent custom local AI trained by " + spec.Creator + " in ACTU for " + spec.Purpose + "." } });
+
+            bool teacherUp = LlamaEngine.StartModel(teacherPath, "", 4096, spec.GpuLayers,
+                delegate(string m) { send("TEACHER_DISTILL", 34, 0, spec.DatasetSamples, 0, initialEst.TotalSeconds, m); });
+
+            if (teacherUp)
             {
-                ToolsAndMemory.AddKnowledge(safeName + "_Brain", "", "scraped_corpus", corpusStr);
-            }
-
-            // STAGE 3: Parent-to-Child Manifesto + Synthetic Curriculum Generation (scaled to time budget)
-            onProgress(60, "[STAGE 3/5] Booting Parent AI engine to raise '" + spec.Name + "'...");
-            bool engineReady = LlamaEngine.StartModel(ggufPath, "", spec.ContextLen, spec.GpuLayers,
-                delegate(string s) { onProgress(62, s); });
-
-            List<Dictionary<string, string>> curriculum = new List<Dictionary<string, string>>();
-            spec.FewShotPairs = new List<string[]>();
-
-            if (engineReady)
-            {
-                // 3a. Parent writes sharp behavioral manifesto + 3 in-voice examples
-                onProgress(66, "  Parent AI synthesizing behavioral manifesto & voice anchors...");
-                try
+                Stopwatch distillWatch = Stopwatch.StartNew();
+                int targetGen = Math.Max(10, spec.DatasetSamples);
+                for (int i = 1; i <= targetGen; i++)
                 {
-                    string mPrompt =
-                        "You are a Parent AI designing a specialized autonomous Child AI named '" + spec.Name + "'.\n" +
-                        "Purpose: " + spec.Purpose + "\n" +
-                        "Alignment: " + spec.Alignment + " | Tone: " + spec.Tone + " | Verbosity: " + spec.Verbosity + "\n" +
-                        "Strengths: " + spec.GoodAt + "\n" +
-                        "Strict Bans / Weaknesses: " + spec.BadAt + "\n" +
-                        "Write 6 concrete behavioral laws, then write 2 example exchanges strictly using markers:\n" +
-                        "U1: <realistic user prompt>\nA1: <ideal answer in exact target voice>\n" +
-                        "U2: <realistic user prompt>\nA2: <ideal answer in exact target voice>";
-
-                    Dictionary<string, object> r = LlamaEngine.ChatCompletion(
-                        new List<Dictionary<string, string>> { new Dictionary<string, string> { { "role", "user" }, { "content", mPrompt } } },
-                        0.65, 0.9, 40, 0.05, 1.1, 700, -1);
-                    string txt = r.ContainsKey("reply") ? r["reply"].ToString() : "";
-
-                    Match m1 = Regex.Match(txt, @"U1:\s*(.+?)\s*A1:\s*(.+?)(?=U2:|$)", RegexOptions.Singleline);
-                    Match m2 = Regex.Match(txt, @"U2:\s*(.+?)\s*A2:\s*(.+?)$", RegexOptions.Singleline);
-                    if (m1.Success) spec.FewShotPairs.Add(new string[] { m1.Groups[1].Value.Trim(), m1.Groups[2].Value.Trim() });
-                    if (m2.Success) spec.FewShotPairs.Add(new string[] { m2.Groups[1].Value.Trim(), m2.Groups[2].Value.Trim() });
-
-                    int cut = txt.IndexOf("U1:");
-                    spec.ParentManifesto = (cut > 0 ? txt.Substring(0, cut) : txt).Trim();
-                    if (spec.ParentManifesto.Length > 1200) spec.ParentManifesto = spec.ParentManifesto.Substring(0, 1200);
-                    onProgress(72, "  Parent AI completed manifesto + " + spec.FewShotPairs.Count + " voice anchors.");
-                }
-                catch (Exception ex) { onProgress(72, "  Manifesto note: " + ex.Message); }
-
-                // 3b. Generate synthetic Q&A curriculum rounds respecting the user's chosen time budget!
-                int targetRounds = Math.Max(2, Math.Min(25, spec.BuildMinutesBudget * 2));
-                int maxCurSec = (int)(targetSeconds * 0.70);
-                onProgress(74, "  Generating synthetic training curriculum (" + targetRounds + " rounds within " + spec.BuildMinutesBudget + "m budget)...");
-
-                for (int round = 1; round <= targetRounds; round++)
-                {
-                    if (budgetWatch.Elapsed.TotalSeconds >= maxCurSec && round >= 2)
+                    string slice = "";
+                    if (corpusStr.Length > 0)
                     {
-                        onProgress(84, "  Reached target time budget (" + Math.Round(budgetWatch.Elapsed.TotalSeconds, 0) + "s) -- finalizing curriculum.");
-                        break;
+                        int off = ((i - 1) * 600) % Math.Max(1, corpusStr.Length);
+                        slice = corpusStr.Substring(off, Math.Min(900, corpusStr.Length - off));
                     }
+
+                    string teacherPrompt =
+                        "You are a Teacher AI training a brand-new Student AI named '" + spec.Name + "'.\n" +
+                        "Student Purpose: " + spec.Purpose + "\n" +
+                        "Student Alignment: " + spec.Alignment + " | Tone: " + spec.Tone + " | Verbosity: " + spec.Verbosity + " | Format: " + spec.FormatStyle + "\n" +
+                        "Student MUST Excel At: " + spec.GoodAt + "\n" +
+                        "Student MUST Strictly Avoid: " + spec.BadAt + "\n" +
+                        "Generate 1 unique, high-value training example (#" + i + ") showing a realistic user prompt and the ideal response in '" + spec.Name + "'s exact voice.\n" +
+                        (string.IsNullOrEmpty(slice) ? "" : "Incorporate this researched knowledge:\n" + slice + "\n") +
+                        "Output STRICTLY in this format:\nQ: <user prompt>\nA: <student response>";
+
                     try
                     {
-                        string slice = "";
-                        if (corpusStr.Length > 0)
+                        Dictionary<string, object> r = LlamaEngine.ChatCompletion(
+                            new List<Dictionary<string, string>> { new Dictionary<string, string> { { "role", "user" }, { "content", teacherPrompt } } },
+                            0.8, 0.92, 40, 0.05, 1.12, 340, -1);
+                        string txt = r.ContainsKey("reply") ? r["reply"].ToString() : "";
+                        Match m = Regex.Match(txt, @"Q:\s*(.+?)\s*A:\s*(.+?)$", RegexOptions.Singleline);
+                        if (m.Success)
                         {
-                            int off = ((round - 1) * 700) % Math.Max(1, corpusStr.Length);
-                            slice = corpusStr.Substring(off, Math.Min(900, corpusStr.Length - off));
+                            dataset.Add(new Dictionary<string, string> {
+                                { "instruction", m.Groups[1].Value.Trim() },
+                                { "output", m.Groups[2].Value.Trim() }
+                            });
                         }
-                        string qPrompt =
-                            "Create 1 expert training Q&A pair for Child AI '" + spec.Name + "' (" + spec.Purpose + "). " +
-                            "Tone: " + spec.Tone + ". Avoid: " + spec.BadAt + ". " +
-                            (string.IsNullOrEmpty(slice) ? "" : "Base it on this knowledge:\n" + slice + "\n") +
-                            "Format strictly as:\nQ: <question>\nA: <answer>";
-
-                        Dictionary<string, object> qr = LlamaEngine.ChatCompletion(
-                            new List<Dictionary<string, string>> { new Dictionary<string, string> { { "role", "user" }, { "content", qPrompt } } },
-                            0.7, 0.9, 40, 0.05, 1.1, 320, -1);
-                        string qTxt = qr.ContainsKey("reply") ? qr["reply"].ToString() : "";
-                        Match qm = Regex.Match(qTxt, @"Q:\s*(.+?)\s*A:\s*(.+?)$", RegexOptions.Singleline);
-                        if (qm.Success)
-                        {
-                            string qVal = qm.Groups[1].Value.Trim();
-                            string aVal = qm.Groups[2].Value.Trim();
-                            curriculum.Add(new Dictionary<string, string> { { "instruction", qVal }, { "output", aVal } });
-                            if (spec.FewShotPairs.Count < 5) spec.FewShotPairs.Add(new string[] { qVal, aVal });
-                        }
-                        int pct = 74 + (int)((round / (double)targetRounds) * 14.0);
-                        onProgress(pct, "  Curriculum round " + round + "/" + targetRounds + " (" + curriculum.Count + " pairs, " + Math.Round(budgetWatch.Elapsed.TotalSeconds, 0) + "s elapsed)");
                     }
-                    catch { break; }
+                    catch { }
+
+                    double secPerPair = distillWatch.Elapsed.TotalSeconds / Math.Max(1, i);
+                    int remDistill = (int)(secPerPair * (targetGen - i));
+                    int totalRem = remDistill + initialEst.TrainSeconds + initialEst.ConvertSeconds;
+                    int pct = 35 + (int)((i / (double)targetGen) * 20.0);
+                    send("TEACHER_DISTILL", pct, i, targetGen, 0, totalRem,
+                        "Teacher distilled pair " + i + "/" + targetGen + " (" + dataset.Count + " total examples | " + secPerPair.ToString("F1", CultureInfo.InvariantCulture) + "s/pair)");
                 }
             }
 
-            // Write curriculum.jsonl (usable for both RAG + real LoRA fine-tuning!)
-            string curPath = Path.Combine(agentDir, "curriculum.jsonl");
+            // CRITICAL: Shut down Teacher AI llama-server to free 100% of RTX 3070 8GB VRAM for PyTorch backpropagation!
+            send("FREE_VRAM", 56, 0, 1, 0, initialEst.TrainSeconds + initialEst.ConvertSeconds,
+                "Stopping Teacher AI to free 100% of GPU VRAM for neural weight training...");
+            LlamaEngine.StopServer();
+
+            // Write curriculum.jsonl
+            string dsPath = Path.Combine(agentDir, "curriculum.jsonl");
             JavaScriptSerializer ser = new JavaScriptSerializer();
             StringBuilder jsonl = new StringBuilder();
-            for (int i = 0; i < curriculum.Count; i++) jsonl.AppendLine(ser.Serialize(curriculum[i]));
-            File.WriteAllText(curPath, jsonl.ToString(), Encoding.UTF8);
-            spec.CurriculumPairCount = curriculum.Count;
+            for (int i = 0; i < dataset.Count; i++) jsonl.AppendLine(ser.Serialize(dataset[i]));
+            File.WriteAllText(dsPath, jsonl.ToString(), Encoding.UTF8);
+            spec.CurriculumPairCount = dataset.Count;
 
-            // STAGE 4: Optional Real Local LoRA Fine-Tuning (only if checked)
-            if (spec.EnableRealLoraTraining && curriculum.Count >= 2)
+            // 4. REAL PYTORCH NEURAL WEIGHT BACKPROPAGATION + GGUF EXPORT
+            send("VENV_CHECK", 58, 0, 1, 0, initialEst.TrainSeconds + initialEst.ConvertSeconds,
+                "[3/4] Verifying local PyTorch CUDA Trainer environment...");
+            if (!EnsureTrainerVenv(hp, delegate(string m) { send("VENV_CHECK", 60, 0, 1, 0, initialEst.TrainSeconds + initialEst.ConvertSeconds, m); }))
             {
-                onProgress(90, "[STAGE 4/5] Writing real local QLoRA training script (train_lora.py)...");
-                string trainPy = Path.Combine(agentDir, "train_lora.py");
-                string pyCode =
-                    "# Auto-generated by ACTU -- Real Local QLoRA Trainer\n" +
-                    "import os, sys\n" +
-                    "print('Dataset ready at: " + curPath.Replace("\\", "\\\\") + "')\n" +
-                    "try:\n" +
-                    "    from unsloth import FastLanguageModel\n" +
-                    "    from datasets import load_dataset\n" +
-                    "    from trl import SFTTrainer\n" +
-                    "    from transformers import TrainingArguments\n" +
-                    "    print('Unsloth + CUDA detected -- ready for real weight fine-tuning!')\n" +
-                    "except ImportError:\n" +
-                    "    print('NOTE: Install unsloth (pip install unsloth) to run GPU weight fine-tuning.')\n";
-                File.WriteAllText(trainPy, pyCode, Encoding.UTF8);
-                onProgress(92, "  Saved training pipeline + dataset (" + curriculum.Count + " pairs) to " + agentDir);
-            }
-            else
-            {
-                onProgress(90, "[STAGE 4/5] Compiling self-contained ACTU identity & knowledge package...");
+                return false;
             }
 
-            // STAGE 5: Save Final ACTU AI Package
+            string trainScript = Path.Combine(TrainerDir, "train_student.py");
+            if (!File.Exists(trainScript))
+            {
+                send("ERROR", 0, 0, 1, 0, 0, "[ERROR] Missing trainer\\train_student.py at " + trainScript);
+                return false;
+            }
+
+            string sysCompact = BuildCompactSystemPrompt(spec, hp).Replace("\"", "'").Replace("\r", " ").Replace("\n", " ");
+            string pyArgs =
+                "\"" + trainScript + "\" " +
+                "--mode " + spec.TrainingMode + " " +
+                "--agent-name \"" + safeName + "\" " +
+                "--base-model-id \"" + spec.StudentHfRepoId + "\" " +
+                "--dataset \"" + dsPath + "\" " +
+                "--output-dir \"" + agentDir + "\" " +
+                "--system-prompt \"" + sysCompact + "\" " +
+                "--epochs " + spec.TrainingEpochs + " " +
+                "--max-steps " + spec.MaxSteps + " " +
+                "--lora-r " + spec.LoraRank + " " +
+                "--lora-alpha " + spec.LoraAlpha + " " +
+                "--learning-rate " + spec.LearningRate.ToString(CultureInfo.InvariantCulture) + " " +
+                "--max-seq-len " + spec.MaxSeqLen;
+
+            send("TRAINING_WEIGHTS", 62, 0, initialEst.PlannedSteps, 0, initialEst.TrainSeconds + initialEst.ConvertSeconds,
+                "[3/4] Launching REAL neural backpropagation (" + spec.TrainingMode.ToUpperInvariant() + ")...");
+
+            string foundLoraGguf = "";
+            string foundScratchPt = "";
+            double lastLoss = 0.0;
+            int lastStep = 0;
+
+            int exitCode = HardwareEngine.RunProcessStreaming(GetTrainerPythonExe(), pyArgs, delegate(string rawLine)
+            {
+                string line = rawLine.Trim();
+                if (line.StartsWith("PROGRESS|"))
+                {
+                    string phase = "TRAINING";
+                    int st = 0, tot = 1, eta = 0;
+                    double loss = 0;
+                    string msg = "";
+                    string[] kv = line.Substring(9).Split('|');
+                    for (int k = 0; k < kv.Length; k++)
+                    {
+                        int eq = kv[k].IndexOf('=');
+                        if (eq <= 0) continue;
+                        string key = kv[k].Substring(0, eq);
+                        string val = kv[k].Substring(eq + 1);
+                        if (key == "phase") phase = val;
+                        else if (key == "step") int.TryParse(val, out st);
+                        else if (key == "total") int.TryParse(val, out tot);
+                        else if (key == "loss") loss = HardwareEngine.ParseDbl(val);
+                        else if (key == "eta_sec") int.TryParse(val, out eta);
+                        else if (key == "msg") msg = val;
+                    }
+                    lastLoss = loss > 0 ? loss : lastLoss;
+                    lastStep = st > 0 ? st : lastStep;
+                    int pct = 62 + (int)((st / (double)Math.Max(1, tot)) * 34.0);
+                    if (phase == "CONVERTING_GGUF") pct = 96;
+                    if (phase == "DONE") pct = 99;
+                    send(phase, pct, st, tot, lastLoss, eta, msg);
+                }
+                else if (line.StartsWith("LORA_GGUF_OUTPUT="))
+                {
+                    foundLoraGguf = line.Substring("LORA_GGUF_OUTPUT=".Length).Trim();
+                    send("EXPORT", 98, lastStep, Math.Max(1, lastStep), lastLoss, 5, "Trained GGUF weights: " + foundLoraGguf);
+                }
+                else if (line.StartsWith("SCRATCH_PT_OUTPUT="))
+                {
+                    foundScratchPt = line.Substring("SCRATCH_PT_OUTPUT=".Length).Trim();
+                    send("EXPORT", 98, lastStep, Math.Max(1, lastStep), lastLoss, 5, "Trained Scratch Transformer: " + foundScratchPt);
+                }
+                else
+                {
+                    send("TRAINING_WEIGHTS", 62, lastStep, Math.Max(1, initialEst.PlannedSteps), lastLoss, 0, line);
+                }
+            });
+
+            if (exitCode != 0)
+            {
+                send("ERROR", 0, lastStep, initialEst.PlannedSteps, lastLoss, 0,
+                    "[ERROR] Neural training process exited with code " + exitCode + ". Check log lines above.");
+                return false;
+            }
+
+            spec.LoraAdapterPath = foundLoraGguf;
+            spec.ScratchCheckpointPath = foundScratchPt;
+            spec.FinalTrainingLoss = lastLoss;
+            spec.TrainedSteps = lastStep;
             SaveAgent(spec);
-            budgetWatch.Stop();
-            onProgress(100, "[STAGE 5/5] SUCCESS! Child AI '" + spec.Name + "' created in " + Math.Round(budgetWatch.Elapsed.TotalSeconds, 1) + "s.");
-            onProgress(100, "  Package: " + Path.Combine(agentDir, "agent.actu.json"));
-            onProgress(100, "  Switch to 02 WORKBENCH to chat with '" + spec.Name + "' right now!");
+
+            totalWatch.Stop();
+            send("DONE", 100, lastStep, Math.Max(1, lastStep), lastLoss, 0,
+                "[4/4] COMPLETE! Real neural weights trained in " + Theme.FormatSeconds((int)totalWatch.Elapsed.TotalSeconds) +
+                " (Final Loss: " + lastLoss.ToString("F4", CultureInfo.InvariantCulture) + "). Open 02 WORKBENCH to talk to " + spec.Name + "!");
             return true;
         }
 

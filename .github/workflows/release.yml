@@ -1,4 +1,4 @@
-﻿name: Build & Publish ACTU Release
+name: Build and Publish ACTU Release
 
 on:
   push:
@@ -36,18 +36,17 @@ jobs:
       - name: Compile Professional Inno Setup Installer (ACTU-Setup.exe)
         shell: pwsh
         run: |
-          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          $iscc = "C:\Program Files\Inno Setup 7\ISCC.exe"
+          if (-not (Test-Path $iscc)) { $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" }
           if (-not (Test-Path $iscc)) {
-            $iscc = "C:\Program Files\Inno Setup 7\ISCC.exe"
-          }
-          if (-not (Test-Path $iscc)) {
-            choco install innosetup -y --no-progress; if (Test-Path 'C:\Program Files\Inno Setup 7\ISCC.exe') { $iscc = 'C:\Program Files\Inno Setup 7\ISCC.exe' }; if (Test-Path 'C:\Program Files\Inno Setup 7\ISCC.exe') { $iscc = 'C:\Program Files\Inno Setup 7\ISCC.exe' }; if (Test-Path 'C:\Program Files\Inno Setup 7\ISCC.exe') { $iscc = 'C:\Program Files\Inno Setup 7\ISCC.exe' }; if (Test-Path 'C:\Program Files\Inno Setup 7\ISCC.exe') { $iscc = 'C:\Program Files\Inno Setup 7\ISCC.exe' }
-            $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+            choco install innosetup -y --no-progress
+            if (Test-Path "C:\Program Files\Inno Setup 7\ISCC.exe") { $iscc = "C:\Program Files\Inno Setup 7\ISCC.exe" }
+            elseif (Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe") { $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" }
           }
           & $iscc installer\ACTU.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Publish ACTU-Setup.exe & ACTU.exe to GitHub Releases
+      - name: Publish ACTU-Setup.exe and ACTU.exe to GitHub Releases
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
