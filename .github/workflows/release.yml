@@ -16,22 +16,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Compile Native ACTU.exe (.NET 4.x x64)
+      - name: Compile Pure Native DirectX WPF ACTU.exe v4.0.0
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force -Path build | Out-Null
-          $csc = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
-          $fx  = Split-Path -Parent $csc
-          $sources = Get-ChildItem -Path src -Filter "*.cs" | ForEach-Object { $_.FullName }
-          & $csc /nologo /optimize /platform:x64 /target:winexe /out:build\ACTU.exe `
-            /win32icon:assets\actu.ico `
-            "/reference:$fx\System.dll" `
-            "/reference:$fx\System.Core.dll" `
-            "/reference:$fx\System.Drawing.dll" `
-            "/reference:$fx\System.Windows.Forms.dll" `
-            "/reference:$fx\System.Web.Extensions.dll" `
-            @sources
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\installer\compile_actu.ps1
 
       - name: Compile Professional Inno Setup Installer (ACTU-Setup.exe)
         shell: pwsh

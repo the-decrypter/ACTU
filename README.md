@@ -1,11 +1,15 @@
-# ACTU v1.1.0 -- AI Creation Tool for the User
+# ACTU v4.0.1 -- AI Creation Tool for the User
 
-A pure native Windows desktop application (`ACTU.exe`) for **real local Teacher-to-Student neural weight training** -- completely free forever, with zero accounts, zero Ollama requirement, and zero browser wrappers.
+A **100% pure native DirectX WPF Windows desktop application (`ACTU.exe`)** with **14 workstation modules**, **zero HTML/browser wrappers**, **zero accounts**, and an **auto-uninstalling Inno Setup Windows installer** (`ACTU-Setup.exe`).
 
-## What's New in v1.1.0
-* **Real Neural Weight Training (Not Just Renaming):**
-  * **Mode 1 -- Teacher-to-Student 4-bit QLoRA (`train_student.py`):** Your local Teacher AI scrapes web/local knowledge and generates a synthetic dataset (including identity training pairs so the neural weights themselves learn the AI's custom name, purpose, strengths, and strict bans). ACTU then runs real PyTorch CUDA 4-bit NF4 backpropagation via `transformers` + `peft` + `bitsandbytes`, converts the freshly trained LoRA weights into a native `<YourAI>-lora.gguf` adapter using `convert_lora_to_gguf.py`, and loads it directly via `llama-server.exe --lora`.
-  * **Mode 2 -- True From-Scratch Baby Transformer:** Initializes a brand-new random-weight PyTorch Transformer (0 pretrained weights), trains it on the Teacher AI's curriculum, and runs local inference via `infer_scratch.py`.
-* **Live Pre-Training Estimate & Real-Time Countdown ETA:** Dynamically estimates Teacher Distillation, Backpropagation Training, and GGUF Export durations for your exact GPU/CPU before you click Start, then displays live Phase, Step X/Y, Training Loss, Elapsed Time, and Countdown ETA during training.
-* **Clean, DPI-Safe Responsive UI:** Rebuilt every module with Per-Monitor V2 DPI awareness, 100% responsive `TableLayoutPanel` grids (zero overlapping coordinates at 100%/125%/150%/200% scaling), custom sleek `FlatSlider` hardware controls, and a spacious 4-subtab Trainer layout.
-* **Auto-Updater & Inno Setup Installer:** Pre-wired for `the-decrypter/ACTU` GitHub Releases.
+## What's New in v4.0.1
+* **02 Massive 10-Source Timed Knowledge Harvester (Saves to `<AppDir>\knowledge\`):**
+  * Choose a broad topic (`coding`, `pc hardware`, `cybersecurity`, etc.), set your **Scrape Time Budget (1–180 min)**, **Storage Cap (50–5000 MB)**, and **Min Accuracy Threshold (50%–95%)**.
+  * Scrapes **10 free zero-API-key sources** simultaneously: Live Web Articles, Wikipedia Full Articles, Stack Overflow Accepted Answers, GitHub Starred Repo READMEs, arXiv Papers, Hacker News, Reddit Public JSON, Dev.to Tech Articles, Wikibooks Textbooks, and Crossref Academic Abstracts.
+  * Saves every verified document directly inside the application's own **`knowledge\`** folder and displays live gauges for **Scraped So Far (files & MB)**, **Verified Facts**, **Auto Deep-Dives**, **Time Remaining**, **Capacity Remaining**, and **Drive Free GB**.
+* **01 Deeply Expanded Real Neural Weight Trainer:** 10 Persona Archetypes, Blueprint Save/Load, 9 skill/personality sliders (including Humor, Jargon Density, Refusal Guard), `<think>` reasoning tags toggle, LoRA target modules (`all` vs `attn`), Stop Sequences, Fixed Seed, Max Tokens, **STOP Training** button, Qwen3 models, and responsive `Viewbox` Live Loss Curve.
+* **03 Streaming Workbench + Tool Belt:** Real-time SSE token streaming + **Stop** button, Slash Tool Belt (`/calc`, `/sysinfo`, `/tree`, `/fetch`, `/scrape`, `/write`, `/search`, `/run`, `/git`), **+ Attach File**, Quick Prompts, Inline Local Code Sandbox (**Run / Copy / Save**), and Windows TTS Voice Read-Aloud.
+* **12 Local OpenAI-Compatible API Gateway:** Serve all of your trained ACTU AIs on `http://127.0.0.1:11440/v1` for VS Code, Cursor, or Python.
+* **13 Multi-Agent Crew & Debate Studio:** Run 3 trained AIs in collaborative or head-to-head debate rounds with final synthesis.
+* **14 Utility Toolbox:** Live Token Counter, GPU VRAM Calculator, Binary GGUF Header/Metadata Inspector, and Local Python/PowerShell Scratchpad.
+* **Bulletproof Auto-Uninstaller:** `ACTU-Setup.exe` cleanly uninstalls all older ACTU and legacy AI Forge Studio versions automatically (waiting for Inno's `_iu*` clone to exit) while preserving your models, trained AIs, chats, and `knowledge\` data.

@@ -1,64 +1,192 @@
 #!/usr/bin/env python3
+
+
 import argparse
+
+
 import torch
+
+
 import torch.nn as nn
+
+
 import torch.nn.functional as F
 
+
+
+
+
 def main():
+
+
     p = argparse.ArgumentParser()
+
+
     p.add_argument("--ckpt", required=True)
+
+
     p.add_argument("--prompt", required=True)
+
+
     p.add_argument("--max-new", type=int, default=220)
+
+
     p.add_argument("--temp", type=float, default=0.75)
+
+
     args = p.parse_args()
 
+
+
+
+
     device = "cuda" if torch.cuda.is_available() else "cpu"
+
+
     ck = torch.load(args.ckpt, map_location=device, weights_only=False)
+
+
     stoi, itos = ck["stoi"], ck["itos"]
+
+
     vocab_size = len(stoi)
+
+
     block_size, n_embd, n_head, n_layer = ck["block_size"], ck["n_embd"], ck["n_head"], ck["n_layer"]
 
+
+
+
+
     class BabyGPT(nn.Module):
+
+
         def __init__(self):
+
+
             super().__init__()
+
+
             self.tok_emb = nn.Embedding(vocab_size, n_embd)
+
+
             self.pos_emb = nn.Embedding(block_size, n_embd)
+
+
             enc_layer = nn.TransformerEncoderLayer(
+
+
                 d_model=n_embd, nhead=n_head, dim_feedforward=n_embd * 4,
+
+
                 dropout=0.0, batch_first=True, norm_first=True
+
+
             )
+
+
             self.blocks = nn.TransformerEncoder(enc_layer, num_layers=n_layer)
+
+
             self.ln_f = nn.LayerNorm(n_embd)
+
+
             self.head = nn.Linear(n_embd, vocab_size)
 
+
+
+
+
         def forward(self, idx):
+
+
             B, T = idx.shape
+
+
             pos = torch.arange(0, T, device=idx.device)
+
+
             x = self.tok_emb(idx) + self.pos_emb(pos)
+
+
             mask = nn.Transformer.generate_square_subsequent_mask(T, device=idx.device)
+
+
             x = self.blocks(x, mask=mask)
+
+
             return self.head(self.ln_f(x))
 
+
+
+
+
     model = BabyGPT().to(device)
+
+
     model.load_state_dict(ck["state_dict"])
+
+
     model.eval()
 
+
+
+
+
     seed = f"User: {args.prompt}\n{ck['agent_name']}: "
+
+
     ids = [stoi.get(c, 0) for c in seed]
+
+
     x = torch.tensor([ids[-block_size:]], dtype=torch.long, device=device)
+
+
     out = []
+
+
     with torch.no_grad():
+
+
         for _ in range(args.max_new):
+
+
             logits = model(x[:, -block_size:])[:, -1, :] / max(0.05, args.temp)
+
+
             probs = F.softmax(logits, dim=-1)
+
+
             nxt = torch.multinomial(probs, num_samples=1)
+
+
             x = torch.cat([x, nxt], dim=1)
+
+
             ch = itos.get(int(nxt.item()), "")
+
+
             out.append(ch)
+
+
             if "".join(out).endswith("\nUser:"):
+
+
                 out = out[:-6]
+
+
                 break
+
+
     print("".join(out).strip())
 
+
+
+
+
 if __name__ == "__main__":
+
+
     main()
+
+
