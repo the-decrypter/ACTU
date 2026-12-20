@@ -22,7 +22,6 @@ namespace ACTU
     public partial class MainWindow : Window
     {
         protected HardwareProfile HW = new HardwareProfile();
-        protected bool AllowClose = false;
         protected WF.NotifyIcon TrayIcon;
         protected Dictionary<string, FrameworkElement> ModulePanels = new Dictionary<string, FrameworkElement>();
         protected List<Button> NavButtons = new List<Button>();
@@ -56,8 +55,8 @@ namespace ACTU
         protected Slider tSamples, tEpochs, tSteps, sCode, sMath, sCre, sDep, sPush, sSkep, sHumor, sJargon, sRefusal;
         private CheckBox tUseTeacher, tUsePublic, tImportOllama;
         private ComboBox tScratchWidth, tScratchLayers, tScratchContext, tScratchVocab, tScratchBatch, tScratchEnglish, tScratchLr;
-        private ComboBox tCurriculumLimit, tTrainSequence, tTeacherSlots;
-        private TextBox tNativeQuestionBudget;
+        private ComboBox tCurriculumLimit, tTrainSequence, tTeacherSlots, tPublicPack;
+        private TextBox tNativeQuestionBudget, tNativeTeacherPath, tKnowledgeSize;
         protected CheckBox tReuseCurriculum, tIncRes, tCWeb, tCDisk, tCMem, tThinkTags;
         protected List<TraitChip> GoodChips = new List<TraitChip>();
         protected List<TraitChip> BadChips = new List<TraitChip>();
@@ -70,7 +69,7 @@ namespace ACTU
         protected TextBox rDomain, rSeedUrls, rInjectTopic;
         protected ComboBox rTeacher, rFilter;
         private readonly AppSettings UserSettings = AppSettings.Load();
-        private ComboBox rCrawlerStrategy;
+        private ComboBox rCrawlerStrategy, rPublicMix;
         private TextBox rPublicDatasetLimit;
         protected Slider rMaxItemsSlider, rMinutes, rCapMb, rAccSlider, rWorkersSlider, rBandwidthSlider;
         protected ComboBox rModeCombo;
@@ -113,21 +112,18 @@ namespace ACTU
             try { string icoF = System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "actu.ico"); if (!File.Exists(icoF)) icoF = System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "assets", "actu.ico"); if (File.Exists(icoF)) this.Icon = BitmapFrame.Create(new Uri(icoF)); } catch { }
 
             this.SourceInitialized += new EventHandler(delegate(object s, EventArgs e) { Theme.ApplyDarkTitleBar(this, !WpfTheme.IsPaperMode); });
-            this.Closing += new System.ComponentModel.CancelEventHandler(delegate(object s, System.ComponentModel.CancelEventArgs e)
+            this.Closing += delegate
             {
-                if (!AllowClose)
-                {
-                    e.Cancel = true;
-                    this.Hide();
-                }
-                else
-                {
-                    ResearchEngine.Stop();
-                    ForgeEngine.StopTraining();
-                    ApiServerEngine.Stop();
-                    LlamaEngine.StopServer();
-                }
-            });
+                if (UiPollTimer != null) UiPollTimer.Stop();
+                ToggleHwAuto(false);
+                NativeRuntime.Release(true);
+                ResearchEngine.Stop();
+                ForgeEngine.StopTraining();
+                ApiServerEngine.Stop();
+                LlamaEngine.StopServer();
+                if (TrayIcon != null) { TrayIcon.Visible = false; TrayIcon.Dispose(); }
+            };
+            this.Closed += delegate { Application.Current.Shutdown(); };
             this.PreviewKeyDown += new KeyEventHandler(OnWindowKeyDown);
 
             SetupTray();
@@ -155,25 +151,16 @@ namespace ACTU
             UiPollTimer.Tick += new EventHandler(OnUiPollTick);
             UiPollTimer.Start();
 
-            // Async initial hardware scan & GitHub update check
-            ThreadPool.QueueUserWorkItem(new WaitCallback(delegate(object st)
-            {
-                HW = HardwareEngine.DetectAll();
-                Ui(delegate()
-                {
-                    ApplyHardwareReadouts();
-                    RefreshAllDropdowns();
-                    UpdateTrainingEstimate();
-                    RefreshUsbDrives();
-                });
-
-            }));
+            RefreshAllDropdowns();
+            RefreshUsbDrives();
+            RefreshHardwareAsync();
+            hAutoChk.IsChecked = true;
             if (UserSettings.CheckForUpdatesAtLaunch) CheckReleases(false);
         }
 
         protected void Ui(Action act)
         {
-            if (act == null) return;
+            if (act == null || Dispatcher.HasShutdownStarted) return;
             if (this.Dispatcher.CheckAccess()) act();
             else this.Dispatcher.BeginInvoke(act);
         }
@@ -199,15 +186,7 @@ namespace ACTU
             {
                 Ui(delegate()
                 {
-                    AllowClose = true;
-                    ResearchEngine.Stop();
-                    ForgeEngine.StopTraining();
-                    ApiServerEngine.Stop();
-                    LlamaEngine.StopServer();
-                    TrayIcon.Visible = false;
-                    TrayIcon.Dispose();
                     this.Close();
-                    Application.Current.Shutdown();
                 });
             }));
             TrayIcon.ContextMenu = cm;
@@ -569,7 +548,7 @@ namespace ACTU
             PaletteCommands.Add(new KeyValuePair<string, Action>("14 Toolbox -- Token/VRAM Calc, GGUF Inspector & Scratchpad", delegate() { SwitchModule("14", "Utility Toolbox & Scratchpad"); }));
             PaletteCommands.Add(new KeyValuePair<string, Action>("Action: Open Local knowledge\\ Folder", delegate() { Process.Start("explorer.exe", ToolsAndMemory.KnowledgeDir); }));
             PaletteCommands.Add(new KeyValuePair<string, Action>("Action: Toggle Graphite / Drafting Paper Theme", delegate() { WpfTheme.SetThemeMode(Application.Current, this, !WpfTheme.IsPaperMode); ThemeToggleBtn.Content = WpfTheme.IsPaperMode ? "Graphite" : "Paper"; }));
-            PaletteCommands.Add(new KeyValuePair<string, Action>("Action: Unload GPU VRAM", delegate() { LlamaEngine.StopServer(); TopActiveLbl.Text = "Idle"; RefreshHardwareAsync(); }));
+            PaletteCommands.Add(new KeyValuePair<string, Action>("Action: Unload GPU VRAM", delegate() { Interlocked.Increment(ref NativeWarmGeneration); NativeRuntime.Release(); LlamaEngine.StopServer(); TopActiveLbl.Text = "Idle"; RefreshHardwareAsync(); }));
         }
 
         private void OpenCommandPalette()
@@ -688,7 +667,7 @@ namespace ACTU
 
             StackPanel preBar = new StackPanel { Orientation = Orientation.Horizontal };
             tPresetCombo = MakeCombo(new string[] {
-                "Archetype Presets...", "Unfiltered Coder", "PC Hardware / BIOS Tuner", "Deep Math & Logic Reasoner",
+                "Training presets...", "General-purpose", "Unfiltered Coder", "PC Hardware / BIOS Tuner", "Deep Math & Logic Reasoner",
                 "Cybersecurity & Net Analyst", "Game Dev & Shaders", "Dark Fiction & Worldbuilder",
                 "Research Scientist", "Executive Strategist", "Ultra-Fast CLI Utility"
             }, 0);
@@ -807,6 +786,34 @@ namespace ACTU
             tImportOllama = new CheckBox { Content = "Add trained model to local Ollama Chat", IsChecked = true };
             custom.Children.Add(tImportOllama);
             custom.Children.Add(tUsePublic);
+            Button teacherOnly = WpfTheme.Btn("Use teacher examples only", null);
+            teacherOnly.Click += delegate
+            {
+                tUsePublic.IsChecked = false;
+                tIncRes.IsChecked = false;
+                tUseTeacher.IsChecked = true;
+                tLocalPath.Clear();
+                tTopics.Clear();
+            };
+            custom.Children.Add(teacherOnly);
+            tPublicPack = MakeCombo(new[] { "General and coding mix", "Wikipedia collection", "Bulk coding collection", "Image workflow guides", "All downloaded collections" }, 0);
+            custom.Children.Add(WpfTheme.Field("Downloaded collection to train on", tPublicPack));
+            tKnowledgeSize = new TextBox { Text = "256", MaxLength = 8 };
+            custom.Children.Add(WpfTheme.Field("Read limit for each extra corpus (MiB)", tKnowledgeSize));
+            Button selectNativeTeacher = WpfTheme.Btn("Choose ACTU Native teacher", null);
+            Button useGgufTeacher = WpfTheme.Btn("Use GGUF teacher", null);
+            tNativeTeacherPath = new TextBox { IsReadOnly = true };
+            selectNativeTeacher.Click += delegate
+            {
+                string file = PickFile("ACTU Native model (*.actumodel)|*.actumodel");
+                if (!string.IsNullOrEmpty(file)) tNativeTeacherPath.Text = file;
+            };
+            useGgufTeacher.Click += delegate { tNativeTeacherPath.Clear(); };
+            var teacherButtons = new StackPanel { Orientation = Orientation.Horizontal };
+            teacherButtons.Children.Add(selectNativeTeacher);
+            teacherButtons.Children.Add(useGgufTeacher);
+            custom.Children.Add(teacherButtons);
+            custom.Children.Add(WpfTheme.Field("ACTU teacher file (optional)", tNativeTeacherPath));
             custom.Children.Add(tUseTeacher);
             custom.Children.Add(WpfTheme.TwoCol(WpfTheme.Field("Maximum curriculum pairs", tCurriculumLimit),
                 WpfTheme.Field("QLoRA training sequence length", tTrainSequence), 8));
@@ -852,6 +859,9 @@ namespace ACTU
                 tImportOllama.IsEnabled = !native;
                 tUseTeacher.IsEnabled = tMode.SelectedIndex >= 2;
                 questionLog.IsEnabled = native;
+                selectNativeTeacher.IsEnabled = native;
+                useGgufTeacher.IsEnabled = native;
+                tNativeTeacherPath.IsEnabled = native;
             };
             tMode.SelectionChanged += delegate { syncFormats(); };
             syncFormats();
@@ -1011,7 +1021,19 @@ namespace ACTU
         private void ApplyTrainPreset(string k)
         {
             string lo = (k ?? "").ToLowerInvariant();
-            if (lo.Contains("coder")) { tName.Text = "ForgeCoder"; tStudent.SelectedIndex = 4; tPurpose.Text = "Direct full-stack C++, C#, Python, and PowerShell engineering with zero placeholders"; tFmt.SelectedIndex = 1; tTemp.Text = "0.25"; sCode.Value = 10; sJargon.Value = 9; }
+            if (lo == "general-purpose")
+            {
+                tPurpose.Text = "A general-purpose assistant for writing, reasoning, learning, and software development";
+                tTopics.Text = "clear writing, everyday reasoning, reference questions, Python, web development";
+                tAlign.SelectedIndex = 3;
+                tVerb.SelectedIndex = 2;
+                tIncRes.IsChecked = true;
+                tUsePublic.IsChecked = true;
+                tPublicPack.SelectedIndex = 0;
+                tUseTeacher.IsChecked = true;
+                tNativeQuestionBudget.Text = "2000";
+            }
+            else if (lo.Contains("coder")) { tName.Text = "ForgeCoder"; tStudent.SelectedIndex = 4; tPurpose.Text = "Direct full-stack C++, C#, Python, and PowerShell engineering with zero placeholders"; tFmt.SelectedIndex = 1; tTemp.Text = "0.25"; sCode.Value = 10; sJargon.Value = 9; }
             else if (lo.Contains("hardware")) { tName.Text = "RigArchitect"; tStudent.SelectedIndex = 3; tPurpose.Text = "PC hardware optimization, RTX/Ryzen overclocking, BIOS, and Windows 11 tuning"; tFmt.SelectedIndex = 2; tTemp.Text = "0.45"; sJargon.Value = 8; }
             else if (lo.Contains("reasoner")) { tName.Text = "DeepAudit"; tStudent.SelectedIndex = 5; tPurpose.Text = "Hard math proofs, formal logic verification, architecture critique"; tReason.SelectedIndex = 2; tThinkTags.IsChecked = true; sMath.Value = 10; sSkep.Value = 10; }
             else if (lo.Contains("cyber")) { tName.Text = "NetSentinel"; tStudent.SelectedIndex = 3; tPurpose.Text = "Networking, offensive/defensive security auditing, packet analysis, and hardening"; tAlign.SelectedIndex = 0; sSkep.Value = 9; }
@@ -1057,6 +1079,9 @@ namespace ACTU
                 tMode.SelectedIndex = sp.ActuNativeOnly ? 3 : sp.TrainingMode == "scratch" ? 2 : sp.TrainingMode == "micro_english" ? 1 : 0;
                 tUseTeacher.IsChecked = sp.UseTeacherExamples;
                 tUsePublic.IsChecked = sp.UsePublicCurriculum;
+                tPublicPack.SelectedIndex = sp.PublicKnowledgePack == "wikipedia" ? 1 : sp.PublicKnowledgePack == "code-bulk" ? 2 : sp.PublicKnowledgePack == "image-guides" ? 3 : sp.PublicKnowledgePack == "all" ? 4 : 0;
+                tNativeTeacherPath.Text = sp.NativeTeacherPath;
+                tKnowledgeSize.Text = sp.KnowledgeReadMiB.ToString(CultureInfo.InvariantCulture);
                 tImportOllama.IsChecked = sp.ImportToOllama;
                 RestoreChoice(tTeacherSlots, sp.TeacherParallelism.ToString());
                 tNativeQuestionBudget.Text = TeacherCurriculum.GetQuestionBudget(sp).ToString(CultureInfo.InvariantCulture);
@@ -1100,6 +1125,10 @@ namespace ACTU
             {
                 sp.UseTeacherExamples = tUseTeacher.IsChecked == true;
                 sp.UsePublicCurriculum = tUsePublic.IsChecked == true;
+                sp.PublicKnowledgePack = new[] { "", "wikipedia", "code-bulk", "image-guides", "all" }[Math.Max(0, tPublicPack.SelectedIndex)];
+                sp.NativeTeacherPath = sp.ActuNativeOnly ? tNativeTeacherPath.Text : "";
+                int knowledgeSize;
+                if (int.TryParse(tKnowledgeSize.Text, out knowledgeSize)) sp.KnowledgeReadMiB = Math.Max(1, Math.Min(102400, knowledgeSize));
                 sp.ImportToOllama = !sp.ActuNativeOnly && tImportOllama.IsChecked == true;
                 if (tTeacherSlots != null) sp.TeacherParallelism = int.Parse(tTeacherSlots.SelectedItem.ToString());
                 int budget;
@@ -1175,6 +1204,8 @@ namespace ACTU
             }
             tStartBtn.IsEnabled = false;
             WasTraining = true;
+            Interlocked.Increment(ref NativeWarmGeneration);
+            NativeRuntime.Release();
             ForgeEngine.StartAsyncTraining(sp, HW);
         }
 
@@ -1302,15 +1333,29 @@ namespace ACTU
 
             Expander publicSettings = new Expander { Header = "Public dataset settings", Visibility = Visibility.Collapsed };
             StackPanel publicFields = new StackPanel();
-            ComboBox publicMix = MakeCombo(new[] { "Coding + general English", "Coding only", "General English only", "Rosetta Code languages" }, 0);
+            ComboBox publicMix = rPublicMix = MakeCombo(new[] { "Coding + general English", "Coding only", "General English only", "Rosetta Code languages", "Wikipedia (bulk)", "Code examples (bulk)", "Image workflow guides" }, 0);
             TextBox publicTopics = new TextBox();
             TextBox publicLanguages = new TextBox();
+            TextBox maxBulkMiB = new TextBox { Text = "10240" };
+            TextBlock bulkNote = new TextBlock { Text = "Bulk limits apply to the saved collection. A focused search or a small source can finish below the limit.", TextWrapping = TextWrapping.Wrap };
+            publicMix.SelectionChanged += delegate
+            {
+                bool bulk = publicMix.SelectedIndex >= 4;
+                maxBulkMiB.IsEnabled = bulk;
+                bulkNote.Visibility = bulk ? Visibility.Visible : Visibility.Collapsed;
+                rPublicDatasetLimit.Text = bulk ? "5000000" : UserSettings.PublicDatasetLimit.ToString();
+                if (rsScraped != null) RefreshResearchFeedUi(false);
+            };
             TextBlock publicStatus = new TextBlock { TextWrapping = TextWrapping.Wrap };
             rPublicDatasetLimit = new TextBox { Text = Math.Max(1, Math.Min(35000, UserSettings.PublicDatasetLimit)).ToString() };
             publicFields.Children.Add(WpfTheme.Field("Dataset mix", publicMix));
             publicFields.Children.Add(WpfTheme.Field("Topic filter (comma-separated, blank for variety)", publicTopics));
             publicFields.Children.Add(WpfTheme.Field("Rosetta languages (optional comma-separated names)", publicLanguages));
-            publicFields.Children.Add(WpfTheme.Field("Maximum public pairs (up to 35,000)", rPublicDatasetLimit));
+            publicFields.Children.Add(WpfTheme.Field("Maximum new pairs", rPublicDatasetLimit));
+            maxBulkMiB.IsEnabled = false;
+            bulkNote.Visibility = Visibility.Collapsed;
+            publicFields.Children.Add(WpfTheme.Field("Bulk collection size cap (MiB)", maxBulkMiB));
+            publicFields.Children.Add(bulkNote);
             publicFields.Children.Add(publicStatus);
             publicSettings.Content = publicFields;
             left.Children.Add(publicSettings);
@@ -1320,8 +1365,7 @@ namespace ACTU
                 publicSettings.IsExpanded = rCrawlerStrategy.SelectedIndex == 2;
                 if (rCrawlerStrategy.SelectedIndex == 2)
                 {
-                    long pairs = ResearchEngine.PublicPairs;
-                    publicStatus.Text = "Public training pairs on disk: " + (pairs < 0 ? "Counting..." : pairs.ToString("N0"));
+                    publicStatus.Text = "Choose a source, set its limits, and start research.";
                 }
             };
 
@@ -1336,17 +1380,25 @@ namespace ACTU
                         MessageBox.Show("Wait for training to finish before adding public training pairs.");
                         return;
                     }
-                    int maximum;
-                    if (!int.TryParse(rPublicDatasetLimit.Text, out maximum) || maximum < 1 || maximum > 35000)
+                    bool bulk = publicMix.SelectedIndex >= 4;
+                    int maximum, size = 0;
+                    if (!int.TryParse(rPublicDatasetLimit.Text, out maximum) || maximum < 1 || maximum > (bulk ? 5000000 : 35000))
                     {
-                        MessageBox.Show("Choose a public dataset limit from 1 to 35,000.");
+                        MessageBox.Show(bulk ? "Enter up to 5,000,000 new examples." : "Enter up to 35,000 new examples.");
                         return;
                     }
-                    string mix = publicMix.SelectedIndex == 1 ? "coding" : publicMix.SelectedIndex == 2 ? "general" : publicMix.SelectedIndex == 3 ? "languages" : "mixed";
+                    if (bulk && (!int.TryParse(maxBulkMiB.Text, out size) || size < 1 || size > 102400))
+                    {
+                        MessageBox.Show("Enter a collection limit between 1 and 102,400 MiB.");
+                        return;
+                    }
+                    string mix = new[] { "mixed", "coding", "general", "languages", "wikipedia", "code-bulk", "image-guides" }[Math.Max(0, publicMix.SelectedIndex)];
                     string args = " --mode " + mix + " --topics=" + QuoteProcessArgument(publicTopics.Text)
-                        + " --languages=" + QuoteProcessArgument(publicLanguages.Text) + " --limit " + maximum;
+                        + " --languages=" + QuoteProcessArgument(publicLanguages.Text) + " --limit " + maximum
+                        + (bulk ? " --max-mib " + size : "");
                     WasResearching = true;
-                    ResearchEngine.StartPublicDataset(QuoteProcessArgument(ResearchEngine.PublicDatasetPath), args, mix != "general");
+                    ResearchEngine.StartPublicDataset(QuoteProcessArgument(ResearchEngine.PublicPackPath(mix)), args,
+                        mix != "general" && mix != "image-guides", bulk);
                     RefreshResearchFeedUi(true);
                     return;
                 }
@@ -1518,8 +1570,11 @@ namespace ACTU
                 : (sessScr.ToString("N0") + " docs this run");
             long saved = ResearchEngine.SavedPairs, queued = ResearchEngine.QueuedDocs;
             rsVer.Text = saved < 0 || queued < 0 ? "Counting..." : saved.ToString("N0") + " / " + queued.ToString("N0");
-            if (rCrawlerStrategy.SelectedIndex == 2 && ResearchEngine.PublicPairs >= 0)
-                rsScraped.Text = ResearchEngine.PublicPairs.ToString("N0") + " public training pairs";
+            if (rCrawlerStrategy.SelectedIndex == 2 && rPublicMix != null)
+            {
+                long publicCount = ResearchEngine.GetPublicPackCount(rPublicMix.SelectedIndex);
+                if (publicCount >= 0) rsScraped.Text = publicCount.ToString("N0") + " public training pairs";
+            }
             rsSpeed.Text = dps.ToString("F0", CultureInfo.InvariantCulture) + "/s | " + liveMbps.ToString("F0", CultureInfo.InvariantCulture) + " Mbps";
             int vEta = snap.ContainsKey("verify_eta_sec") ? (int)snap["verify_eta_sec"] : 0;
             rsTimeRem.Text = running ? (phase == "AI_VERIFYING" ? ("AI ETA " + Theme.FormatSeconds(vEta)) : Theme.FormatSeconds(remSec)) : ((ResearchEngine.UnlimitedUntilTimeLimit ? "UNLIMITED" : (maxIt + " items")) + " / " + ResearchEngine.ScrapeMinutesBudget + "m");
@@ -1762,6 +1817,21 @@ namespace ACTU
             cAgentCombo = new ComboBox();
             cAgentCombo.SelectionChanged += new SelectionChangedEventHandler(delegate(object s, SelectionChangedEventArgs e) { OnChatAgentChanged(); });
             insp.Children.Add(cAgentCombo);
+            UsePersistentNative = UserSettings.KeepNativeModelWarm;
+            ComboBox runtimeChooser = cNativeRuntime = MakeCombo(new[] { "ACTU runtime (keep Native model warm)", "Compatibility runtime" }, UsePersistentNative ? 0 : 1);
+            runtimeChooser.SelectionChanged += delegate
+            {
+                UsePersistentNative = runtimeChooser.SelectedIndex == 0;
+                WarmSelectedNative();
+            };
+            insp.Children.Add(WpfTheme.Field("Native inference runtime", runtimeChooser));
+            Button showModels = WpfTheme.Btn("Open trained models folder", null);
+            showModels.Click += delegate
+            {
+                Directory.CreateDirectory(ForgeEngine.AgentsDir);
+                Process.Start("explorer.exe", QuoteProcessArgument(ForgeEngine.AgentsDir));
+            };
+            insp.Children.Add(showModels);
             Button nativeImport = WpfTheme.Btn("Import ACTU Native model", null);
             nativeImport.Click += delegate { ImportNativeModel(nativeImport); };
             insp.Children.Add(nativeImport);
@@ -1928,6 +1998,37 @@ namespace ACTU
             return null;
         }
 
+        private bool UsePersistentNative = true;
+        private ComboBox cNativeRuntime;
+        private int NativeWarmGeneration;
+
+        private void WarmSelectedNative()
+        {
+            int generation = Interlocked.Increment(ref NativeWarmGeneration);
+            ChildAiSpec selected = GetSelectedChatAgent();
+            if (ForgeEngine.TrainRunning) return;
+            if (!UsePersistentNative || selected == null || !selected.ActuNativeOnly ||
+                string.IsNullOrEmpty(selected.ScratchCheckpointPath) || !File.Exists(selected.ScratchCheckpointPath))
+            {
+                NativeRuntime.Release();
+                return;
+            }
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                try
+                {
+                    if (generation != Interlocked.CompareExchange(ref NativeWarmGeneration, 0, 0) || ForgeEngine.TrainRunning) return;
+                    string device = NativeRuntime.Warm(selected.ScratchCheckpointPath);
+                    Ui(delegate
+                    {
+                        if (generation == NativeWarmGeneration)
+                            cBadgeLbl.ToolTip = "ACTU runtime ready on " + device.ToUpperInvariant();
+                    });
+                }
+                catch (Exception) { }
+            });
+        }
+
         private void OnChatAgentChanged()
         {
             ChildAiSpec sp = GetSelectedChatAgent();
@@ -1940,6 +2041,7 @@ namespace ACTU
                 cBadgeLbl.Text = "Base GGUF: " + sp.BaseGgufFile;
             if (!string.IsNullOrEmpty(sp.OllamaModelName)) cBadgeLbl.Text += " | Ollama: " + sp.OllamaModelName;
             cMemBox.Text = string.Join("\r\n", ToolsAndMemory.LoadMemories(sp.Name).ToArray());
+            WarmSelectedNative();
         }
 
         private Border AppendChatCard(string who, string text, bool isUser, string rightMeta)
@@ -2129,8 +2231,9 @@ namespace ACTU
                         string identity = sp.ActuNativeOnly ? TeacherCurriculum.IdentityAnswer(sp, msg) : "";
                         string sources = string.IsNullOrEmpty(identity) && sp.IncludeVerifiedResearch ? ToolsAndMemory.QueryIndexedKnowledge(msg, 5200) : "";
                         string rep = !string.IsNullOrEmpty(identity) ? identity : !string.IsNullOrEmpty(sources) ? "From your saved Knowledge Scraper sources:\n\n" + sources :
+                            (UsePersistentNative && sp.ActuNativeOnly ? NativeRuntime.Reply(sp.ScratchCheckpointPath, msg, temp, 220) :
                             HardwareEngine.RunProcessCapture(ForgeEngine.GetTrainerPythonExe(),
-                            "\"" + System.IO.Path.Combine(ForgeEngine.TrainerDir, "infer_scratch.py") + "\" --ckpt \"" + sp.ScratchCheckpointPath + "\" --prompt \"" + msg.Replace("\"", "'") + "\" --temp " + temp.ToString(CultureInfo.InvariantCulture), 30000).Trim();
+                            "\"" + System.IO.Path.Combine(ForgeEngine.TrainerDir, "infer_scratch.py") + "\" --ckpt \"" + sp.ScratchCheckpointPath + "\" --prompt \"" + msg.Replace("\"", "'") + "\" --temp " + temp.ToString(CultureInfo.InvariantCulture), 30000).Trim());
                         sw.Stop();
                         Ui(delegate()
                         {

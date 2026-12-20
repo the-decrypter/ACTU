@@ -10,6 +10,7 @@ namespace ACTU
         public bool CheckForUpdatesAtLaunch = true;
         public int PublicDatasetLimit = 25000;
         public bool DefaultNativeTraining = false;
+        public bool KeepNativeModelWarm = true;
         private static readonly string SettingsPath = Path.Combine(LlamaEngine.AppDataDir, "app_settings.json");
 
         public static AppSettings Load()

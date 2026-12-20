@@ -260,9 +260,35 @@ namespace ACTU
         }
 
         public static string PublicDatasetPath { get { return Path.Combine(ResearchDir, "public_training.jsonl"); } }
+        public static string PublicPackPath(string pack)
+        {
+            switch (pack)
+            {
+                case "wikipedia": return Path.Combine(ResearchDir, "public_wikipedia.jsonl");
+                case "code-bulk": return Path.Combine(ResearchDir, "public_code_bulk.jsonl");
+                case "image-guides": return Path.Combine(ResearchDir, "public_image_guides.jsonl");
+                default: return PublicDatasetPath;
+            }
+        }
+
         private static readonly JsonlTally PublicTally = new JsonlTally();
         private static long _publicPairs = -1;
         public static long PublicPairs { get { return Interlocked.Read(ref _publicPairs); } }
+        private static readonly JsonlTally WikiTally = new JsonlTally();
+        private static readonly JsonlTally CodeTally = new JsonlTally();
+        private static readonly JsonlTally ImageTally = new JsonlTally();
+        private static long _wikiPairs = -1, _codePairs = -1, _imagePairs = -1;
+        public static long GetPublicPackCount(int selection)
+        {
+            switch (selection)
+            {
+                case 4: return Interlocked.Read(ref _wikiPairs);
+                case 5: return Interlocked.Read(ref _codePairs);
+                case 6: return Interlocked.Read(ref _imagePairs);
+                default: return PublicPairs;
+            }
+        }
+
         private static readonly JsonlTally SavedTally = new JsonlTally();
         private static readonly JsonlTally PendingTally = new JsonlTally();
         private static readonly JsonlTally InflightTally = new JsonlTally();
@@ -277,6 +303,9 @@ namespace ACTU
                 try
                 {
                     Interlocked.Exchange(ref _publicPairs, PublicTally.Read(PublicDatasetPath));
+                    Interlocked.Exchange(ref _wikiPairs, WikiTally.Read(PublicPackPath("wikipedia")));
+                    Interlocked.Exchange(ref _codePairs, CodeTally.Read(PublicPackPath("code-bulk")));
+                    Interlocked.Exchange(ref _imagePairs, ImageTally.Read(PublicPackPath("image-guides")));
                     Interlocked.Exchange(ref _savedPairs, SavedTally.Read(VerifiedDatasetPath));
                     Interlocked.Exchange(ref _queuedDocs, PendingTally.Read(PendingVerifyPath) + InflightTally.Read(VerificationBatchPath));
                 }
@@ -670,7 +699,7 @@ namespace ACTU
             th.IsBackground = true; th.Start();
         }
 
-        public static void StartPublicDataset(string outputArg, string args, bool needsArrow)
+        public static void StartPublicDataset(string outputArg, string args, bool needsArrow, bool bulk = false)
         {
             if (IsRunning) return;
             IsRunning = true;
@@ -684,7 +713,7 @@ namespace ACTU
                 {
                     string python = ForgeEngine.GetTrainerPythonExe();
                     if (string.IsNullOrEmpty(python)) throw new InvalidOperationException("Set up the ACTU trainer in Hardware first.");
-                    string script = Path.Combine(ForgeEngine.TrainerDir, "public_curriculum.py");
+                    string script = Path.Combine(ForgeEngine.TrainerDir, bulk ? "bulk_curriculum.py" : "public_curriculum.py");
                     string check = needsArrow ? "import huggingface_hub, pyarrow" : "import huggingface_hub";
                     string ready = HardwareEngine.RunProcessCapture(python, "-c \"" + check + "; print('ready')\"", 15000).Trim();
                     Action<string> log = delegate(string line) { CurrentActivity = line.Trim(); };
@@ -2476,7 +2505,7 @@ namespace ACTU
             if (ma.Success) item.DistilledAnswer = ma.Groups[1].Value.Trim();
         }
 
-        public static List<Dictionary<string, string>> LoadVerifiedTrainingPairs()
+        public static List<Dictionary<string, string>> LoadVerifiedTrainingPairs(long maxBytes = long.MaxValue)
         {
             FlushDiskBuffers(true);
             List<Dictionary<string, string>> pairs = new List<Dictionary<string, string>>();
@@ -2484,7 +2513,7 @@ namespace ACTU
             JavaScriptSerializer ser = new JavaScriptSerializer();
             using (FileStream file = new FileStream(VerifiedDatasetPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
             using (StreamReader reader = new StreamReader(file, Encoding.UTF8))
-            while (pairs.Count < 10000 && !reader.EndOfStream)
+            while (pairs.Count < 10000 && file.Position < maxBytes && !reader.EndOfStream)
             {
                 string line = reader.ReadLine();
                 if (string.IsNullOrWhiteSpace(line)) continue;

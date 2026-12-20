@@ -99,12 +99,12 @@ namespace ACTU
         }
 
         internal static List<Dictionary<string, string>> Ask(ChildAiSpec spec, string sources, string ledger, Func<bool> cancelled,
-            Action<int, int, string> status, Func<string, string, string> complete = null, Func<bool> finish = null)
+            Action<int, int, string> status, Func<string, string, string> complete = null, Func<bool> finish = null, int widthOverride = 0)
         {
             int total = GetQuestionBudget(spec);
             var all = new List<Dictionary<string, string>>();
             var serializer = new JavaScriptSerializer();
-            int width = Math.Max(1, Math.Min(12, spec.TeacherParallelism));
+            int width = widthOverride > 0 ? widthOverride : Math.Max(1, Math.Min(12, spec.TeacherParallelism));
             int maxRetained = Math.Max(256, Math.Min(35000, spec.CurriculumLimit));
             int processed = 0, acceptedCount = 0, emptyBatches = 0;
             var random = new Random(60);

@@ -146,3 +146,31 @@ ACTU 6.0.1 supports an ACTU Native budget of up to 2,000,000,000 questions and
 teacher and its per-request context. The question log is cumulative, while
 the trainer retains a bounded sample. Use **Train on answers collected**
 to finish the current batch and move on to training before reaching the budget.
+
+## ACTU 6.1 collections and runtime
+
+Use **02 Knowledge Scraper → Public training datasets (no login)** for
+Wikipedia, bulk code examples, or image workflow guides. The bulk size cap
+limits stored JSONL, and the new-pair limit controls each collection run.
+A source or topic filter may yield less than the selected cap. Image guides
+teach text explanations and prompting workflows.
+
+In **01 Train New AI**, select a downloaded collection or all collections,
+include verified scraper knowledge independently, set a per-corpus read
+limit, or use teacher examples only. The **General-purpose** preset combines
+writing, everyday reasoning, reference questions and coding.
+
+Native students can use the persistent ACTU runtime in Workbench. It loads
+the student once and reuses that worker for later messages. Compatibility
+inference is still available, and non-Native GGUF chat uses llama.cpp.
+For ACTU Native training, select a qualified .actumodel file as the parent
+to use the ACTU runtime instead of llama.cpp. Its requests use the same
+resident CUDA model one at a time.
+
+Use **Open trained models folder** in Workbench to find the files. ACTU
+starts hardware polling on a three-second schedule, with a switch in
+Hardware. Closing the main window stops polling and exits the app.
+
+Sources: [Wikipedia](https://huggingface.co/datasets/wikimedia/wikipedia),
+[CodeParrot](https://huggingface.co/datasets/codeparrot/github-code-clean),
+and the [Diffusers documentation](https://huggingface.co/docs/diffusers).

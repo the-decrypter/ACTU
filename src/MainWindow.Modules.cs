@@ -828,9 +828,20 @@ namespace ACTU
             }
         }
 
+        private int hwScanRunning;
         protected void RefreshHardwareAsync()
         {
-            ThreadPool.QueueUserWorkItem(new WaitCallback(delegate(object s) { HW = HardwareEngine.DetectAll(); Ui(delegate() { ApplyHardwareReadouts(); UpdateTrainingEstimate(); }); }));
+            if (Interlocked.Exchange(ref hwScanRunning, 1) != 0) return;
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                try
+                {
+                    HardwareProfile measured = HardwareEngine.DetectAll();
+                    Ui(delegate { HW = measured; ApplyHardwareReadouts(); UpdateTrainingEstimate(); });
+                }
+                catch (Exception) { }
+                finally { Interlocked.Exchange(ref hwScanRunning, 0); }
+            });
         }
 
         protected void ApplyHardwareReadouts()
@@ -1028,6 +1039,7 @@ namespace ACTU
 
             CheckBox launchCheck = new CheckBox { Content = "Check for updates on launch", IsChecked = UserSettings.CheckForUpdatesAtLaunch };
             CheckBox defaultNative = new CheckBox { Content = "Open Train New AI in ACTU Native mode", IsChecked = UserSettings.DefaultNativeTraining };
+            CheckBox warmNative = new CheckBox { Content = "Keep the selected Native model warm in Workbench", IsChecked = UserSettings.KeepNativeModelWarm };
             TextBox datasetDefault = new TextBox { Text = UserSettings.PublicDatasetLimit.ToString() };
             Button saveSettings = WpfTheme.Btn("Save settings", null);
             saveSettings.Click += delegate
@@ -1041,16 +1053,19 @@ namespace ACTU
                 UserSettings.CheckForUpdatesAtLaunch = launchCheck.IsChecked == true;
                 UserSettings.PublicDatasetLimit = limit;
                 UserSettings.DefaultNativeTraining = defaultNative.IsChecked == true;
+                UserSettings.KeepNativeModelWarm = warmNative.IsChecked == true;
                 try
                 {
                     UserSettings.Save();
                     rPublicDatasetLimit.Text = limit.ToString();
+                    cNativeRuntime.SelectedIndex = UserSettings.KeepNativeModelWarm ? 0 : 1;
                     upLogBox.AppendText("Settings saved.\r\n");
                 }
                 catch (Exception ex) { MessageBox.Show(ex.Message, "Could not save settings"); }
             };
             top.Children.Add(launchCheck);
             top.Children.Add(defaultNative);
+            top.Children.Add(warmNative);
             top.Children.Add(WpfTheme.Field("Default public dataset size", datasetDefault));
             top.Children.Add(saveSettings);
 

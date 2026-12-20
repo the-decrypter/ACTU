@@ -1,8 +1,8 @@
-; ACTU (AI Creation Tool for the User) v6.0.1 -- Official Inno Setup Installer
+; ACTU (AI Creation Tool for the User) v6.1.0 -- Official Inno Setup Installer
 ; Upgrades the installed ACTU files in place.
 
 #define MyAppName "ACTU - AI Creation Tool for the User"
-#define MyAppVersion "6.0.1"
+#define MyAppVersion "6.1.0"
 #define MyAppPublisher "the-decrypter / ACTU"
 #define MyAppExeName "ACTU.exe"
 
@@ -50,10 +50,12 @@ Source: "..\assets\actu.ico"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\trainer\train_student.py"; DestDir: "{app}\trainer"; Flags: ignoreversion
 Source: "..\trainer\requirements.txt"; DestDir: "{app}\trainer"; Flags: ignoreversion
 Source: "..\trainer\scratch_model.py"; DestDir: "{app}\trainer"; Flags: ignoreversion
+Source: "..\trainer\native_runtime.py"; DestDir: "{app}\trainer"; Flags: ignoreversion
 Source: "..\trainer\infer_scratch.py"; DestDir: "{app}\trainer"; Flags: ignoreversion
 Source: "..\trainer\bench_tensor.py"; DestDir: "{app}\trainer"; Flags: ignoreversion
 Source: "..\trainer\mach_scraper.py"; DestDir: "{app}\trainer"; Flags: ignoreversion
 Source: "..\trainer\fts_query.py"; DestDir: "{app}\trainer"; Flags: ignoreversion
+Source: "..\trainer\bulk_curriculum.py"; DestDir: "{app}\trainer"; Flags: ignoreversion
 Source: "..\trainer\public_curriculum.py"; DestDir: "{app}\trainer"; Flags: ignoreversion
 Source: "..\trainer\research_starter.jsonl"; DestDir: "{app}\trainer"; Flags: ignoreversion
 Source: "..\trainer\batch_verify.py"; DestDir: "{app}\trainer"; Flags: ignoreversion
@@ -68,7 +70,7 @@ Name: "{userstartup}\ACTU"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{a
 [Run]
 Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\bootstrap_deps.ps1"" -AppDir ""{app}"" -PinTaskbar 1"; StatusMsg: "Verifying hardware and local AI engine (skipping already installed)..."; Flags: runhidden waituntilterminated; Tasks: autodeps and taskbarpin
 Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\bootstrap_deps.ps1"" -AppDir ""{app}"" -PinTaskbar 0"; StatusMsg: "Verifying hardware and local AI engine (skipping already installed)..."; Flags: runhidden waituntilterminated; Tasks: autodeps and not taskbarpin
-Filename: "{app}\{#MyAppExeName}"; Description: "Launch ACTU v6.0.1"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#MyAppExeName}"; Description: "Launch ACTU v6.1.0"; Flags: nowait postinstall skipifsilent
 
 
 [Code]

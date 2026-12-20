@@ -54,6 +54,9 @@ namespace ACTU
         public bool ActuNativeOnly = false;
         public int TeacherParallelism = 2;
         public int NativeQuestionBudget = 0;
+        public string NativeTeacherPath = "";
+        public int KnowledgeReadMiB = 256;
+        public string PublicKnowledgePack = "";
         public bool ImportToOllama = true;
         public string OllamaModelName = "";
         public bool UseTeacherExamples = true;
@@ -170,6 +173,7 @@ namespace ACTU
         public static void StopTraining()
         {
             CancelTrainRequested = true;
+            NativeRuntime.Release();
             try
             {
                 if (ActiveTrainerProc != null && !ActiveTrainerProc.HasExited)
@@ -627,7 +631,7 @@ namespace ACTU
             string sysCompact = BuildCompactSystemPrompt(spec, hp).Replace("\"", "'").Replace("\r", " ").Replace("\n", " ");
             string curriculumKey = ser.Serialize(new object[] {
                 spec.Name, spec.Creator, sysCompact, spec.TeacherGgufFile, spec.DatasetSamples,
-                spec.WebTopics, spec.CustomUrls, spec.LocalKnowledgePath, spec.IncludeVerifiedResearch, spec.UseTeacherExamples, spec.ActuNativeOnly, spec.NativeQuestionBudget
+                spec.WebTopics, spec.CustomUrls, spec.LocalKnowledgePath, spec.IncludeVerifiedResearch, spec.UseTeacherExamples, spec.ActuNativeOnly, spec.NativeQuestionBudget, spec.NativeTeacherPath, spec.KnowledgeReadMiB
             });
             Dictionary<string, string> resume = null;
             if (File.Exists(resumePath))
@@ -706,9 +710,10 @@ namespace ACTU
                 send("RESEARCH", 24, 0, 1, 0, initialEst.TotalSeconds, "Using English seed examples and selected saved datasets without a teacher model.");
             }
 
+            bool nativeTeacher = spec.ActuNativeOnly && !string.IsNullOrWhiteSpace(spec.NativeTeacherPath);
             // STAGE 1: Ensure llama.cpp + Teacher GGUF + Student Base GGUF
             send("PREP", 5, 0, 1, 0, initialEst.TotalSeconds, "[1/4] Verifying local Teacher AI engine & base GGUF files...");
-            if ((mode == "qlora" || savedPairs < 2) && string.IsNullOrEmpty(LlamaEngine.FindLlamaServerExe()))
+            if ((mode == "qlora" || (savedPairs < 2 && !nativeTeacher)) && string.IsNullOrEmpty(LlamaEngine.FindLlamaServerExe()))
             {
                 LlamaEngine.InstallOrUpdateEngine(hp.RecommendedBackend, false,
                     delegate(string m) { send("PREP", 7, 0, 1, 0, initialEst.TotalSeconds, m); });
@@ -729,7 +734,7 @@ namespace ACTU
             if (savedPairs < 2)
             {
                 string teacherPath = Path.Combine(LlamaEngine.GgufDir, spec.TeacherGgufFile);
-                if (!File.Exists(teacherPath) && !string.IsNullOrEmpty(spec.TeacherGgufUrl))
+                if (!nativeTeacher && !File.Exists(teacherPath) && !string.IsNullOrEmpty(spec.TeacherGgufUrl))
                 {
                     send("DOWNLOAD_TEACHER", 8, 0, 1, 0, initialEst.TotalSeconds, "Downloading Teacher AI (" + spec.TeacherGgufFile + ")...");
                     if (!LlamaEngine.DownloadGgufFile(spec.TeacherGgufUrl, spec.TeacherGgufFile,
@@ -738,7 +743,7 @@ namespace ACTU
                         return false;
                     }
                 }
-                else
+                else if (!nativeTeacher)
                 {
                     send("PREP", 15, 0, 1, 0, initialEst.TotalSeconds, "[SKIPPED] Teacher AI already cached: " + spec.TeacherGgufFile);
                 }
@@ -783,7 +788,7 @@ namespace ACTU
                 //   3) Verified Scraped Knowledge Research Pairs THIRD
                 int requestedQuestions = spec.ActuNativeOnly ? TeacherCurriculum.GetQuestionBudget(spec) : spec.DatasetSamples;
                 send("TEACHER_DISTILL", 32, 0, requestedQuestions, 0, initialEst.TeacherSeconds + initialEst.TrainSeconds + initialEst.ConvertSeconds,
-                    "Starting teacher " + spec.TeacherGgufFile + " for " + requestedQuestions.ToString("N0") + " questions.");
+                    "Starting teacher " + (nativeTeacher ? Path.GetFileName(spec.NativeTeacherPath) : spec.TeacherGgufFile) + " for " + requestedQuestions.ToString("N0") + " questions.");
 
                 List<Dictionary<string, string>> dataset = new List<Dictionary<string, string>>();
                 AddEnglishIdentityAnchors(dataset, spec, hp);
@@ -791,9 +796,29 @@ namespace ACTU
                 if (CancelTrainRequested) return false;
                 Action<string> teacherLog = delegate(string m) { send("TEACHER_DISTILL", 34, 0, requestedQuestions, 0, initialEst.TotalSeconds, m); };
                 int slots = Math.Max(1, Math.Min(12, spec.TeacherParallelism));
-                bool teacherUp = spec.ActuNativeOnly
-                    ? LlamaEngine.StartModelParallel(teacherPath, "", 2048 * slots, 99, slots, teacherLog, true)
-                    : LlamaEngine.StartModel(teacherPath, "", 4096, spec.GpuLayers, teacherLog);
+                bool teacherUp;
+                if (nativeTeacher)
+                {
+                    LlamaEngine.StopServer();
+                    try
+                    {
+                        string device = NativeRuntime.Warm(spec.NativeTeacherPath, true);
+                        teacherLog("ACTU teacher is warm on " + device + ". Requests share one resident model.");
+                        teacherUp = true;
+                    }
+                    catch (Exception ex)
+                    {
+                        NativeRuntime.Release();
+                        send("ERROR", 0, 0, 1, 0, 0, ex.Message);
+                        return false;
+                    }
+                }
+                else
+                {
+                    teacherUp = spec.ActuNativeOnly
+                        ? LlamaEngine.StartModelParallel(teacherPath, "", 2048 * slots, 99, slots, teacherLog, true)
+                        : LlamaEngine.StartModel(teacherPath, "", 4096, spec.GpuLayers, teacherLog);
+                }
 
                 if (!teacherUp)
                 {
@@ -813,7 +838,10 @@ namespace ACTU
                             delegate(int completed, int total, string message)
                             {
                                 send("TEACHER_DISTILL", 35 + (int)(completed * 20L / Math.Max(1, total)), completed, total, 0, 0, message);
-                            }, null, delegate { return FinishTeacherQuestionsRequested; }));
+                            }, nativeTeacher ? (Func<string, string, string>)delegate(string guidance, string question)
+                            {
+                                return NativeRuntime.Reply(spec.NativeTeacherPath, guidance + "\n\n" + question, 0.55, 240, true);
+                            } : null, delegate { return FinishTeacherQuestionsRequested; }, nativeTeacher ? 1 : 0));
                     }
                     else
                     {
@@ -869,7 +897,8 @@ namespace ACTU
 
                 finally
                 {
-                    LlamaEngine.StopServer();
+                    if (nativeTeacher) NativeRuntime.Release();
+                    else LlamaEngine.StopServer();
                 }
                 if (CancelTrainRequested) return false;
                 if (dataset.Count <= anchorCount + (spec.ActuNativeOnly ? 1 : 0))
@@ -881,7 +910,7 @@ namespace ACTU
                 // Merge verified autonomous research pairs AFTER identity & teacher anchors
                 if (spec.IncludeVerifiedResearch)
                 {
-                    List<Dictionary<string, string>> verifiedPairs = ResearchEngine.LoadVerifiedTrainingPairs();
+                    List<Dictionary<string, string>> verifiedPairs = ResearchEngine.LoadVerifiedTrainingPairs((long)spec.KnowledgeReadMiB * 1024L * 1024L);
                     if (verifiedPairs.Count > 0)
                     {
                         send("RESEARCH", 57, 0, 1, 0, initialEst.TrainSeconds + initialEst.ConvertSeconds,
@@ -924,9 +953,18 @@ namespace ACTU
             if (spec.ActuNativeOnly)
                 pyArgs += " --native-artifact --expect-cuda --student-purpose "
                     + MainWindow.QuoteProcessArgument(spec.Purpose) + " --student-display-name " + MainWindow.QuoteProcessArgument(spec.Name);
-            pyArgs += " --curriculum-limit " + spec.CurriculumLimit;
-            if (spec.UsePublicCurriculum && File.Exists(ResearchEngine.PublicDatasetPath))
-                pyArgs += " --public-dataset \"" + ResearchEngine.PublicDatasetPath + "\"";
+            pyArgs += " --curriculum-limit " + spec.CurriculumLimit + " --knowledge-max-mib " + spec.KnowledgeReadMiB;
+            if (spec.UsePublicCurriculum)
+            {
+                string[] selections = spec.PublicKnowledgePack == "all"
+                    ? new[] { "", "wikipedia", "code-bulk", "image-guides" }
+                    : new[] { spec.PublicKnowledgePack };
+                foreach (string selection in selections)
+                {
+                    string pack = ResearchEngine.PublicPackPath(selection);
+                    if (File.Exists(pack)) pyArgs += " --public-dataset " + MainWindow.QuoteProcessArgument(pack);
+                }
+            }
             if (mode == "scratch")
             {
                 if (spec.IncludeVerifiedResearch && savedPairs >= 2)

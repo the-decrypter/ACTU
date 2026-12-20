@@ -228,9 +228,17 @@ def detect_lora_target_modules(model, mode):
     return sorted(found) if found else ["q_proj", "k_proj", "v_proj", "o_proj"]
 
 
-def iter_jsonl(path):
-    with open(path, "r", encoding="utf-8-sig") as f:
-        for line in f:
+def iter_jsonl(path, max_bytes=None):
+    consumed = 0
+    with open(path, "rb") as f:
+        for raw in f:
+            consumed += len(raw)
+            if max_bytes is not None and consumed > max_bytes:
+                break
+            try:
+                line = raw.decode("utf-8-sig")
+            except UnicodeError:
+                continue
             line = line.strip()
             if not line:
                 continue
@@ -244,6 +252,15 @@ def iter_jsonl(path):
 
 def load_jsonl(path):
     return list(iter_jsonl(path))
+
+
+def public_rows(args):
+    from itertools import zip_longest
+
+    limit = args.knowledge_max_mib * 1024 ** 2
+    packs = [iter_jsonl(path, limit) for path in args.public_dataset if Path(path).is_file()]
+    for batch in zip_longest(*packs):
+        yield from (row for row in batch if row is not None)
 
 
 def ensure_llama_cpp_converters():
@@ -366,8 +383,9 @@ def run_qlora_training(args):
         print(f"[TRAINER] GPU: {props.name} ({props.total_memory / (1024**3):.1f} GB VRAM)", flush=True)
 
     rows = load_jsonl(args.dataset)
-    if args.public_dataset and Path(args.public_dataset).is_file():
-        rows.extend(iter_jsonl(args.public_dataset))
+    if args.public_dataset:
+        from itertools import islice
+        rows.extend(islice(public_rows(args), args.curriculum_limit * 2))
     if len(rows) < 2:
         raise RuntimeError("Dataset has fewer than 2 valid Q&A pairs.")
     rows = build_interleaved_curriculum(rows, args.curriculum_limit)
@@ -557,14 +575,24 @@ def run_qlora_training(args):
 def training_signature(args, weights_path):
     with open(args.dataset, "rb") as dataset:
         dataset_id = hashlib.file_digest(dataset, "sha256").hexdigest()
-    public_id = ""
-    if args.public_dataset and Path(args.public_dataset).is_file():
-        with open(args.public_dataset, "rb") as dataset:
-            public_id = hashlib.file_digest(dataset, "sha256").hexdigest()
+    public_id = []
+    for path in args.public_dataset:
+        if not Path(path).is_file():
+            continue
+        digest = hashlib.sha256()
+        remaining = args.knowledge_max_mib * 1024 ** 2
+        with open(path, "rb") as dataset:
+            while remaining:
+                chunk = dataset.read(min(remaining, 1024 ** 2))
+                if not chunk:
+                    break
+                digest.update(chunk)
+                remaining -= len(chunk)
+        public_id.append(digest.hexdigest())
     return [
         str(weights_path.resolve()), args.base_model_id, dataset_id, args.system_prompt, args.epochs,
         args.max_steps, args.lora_r, args.lora_alpha, args.learning_rate, args.grad_accum,
-        args.max_seq_len, args.target_modules, args.backend, public_id, args.curriculum_limit,
+        args.max_seq_len, args.target_modules, args.backend, public_id, args.curriculum_limit, args.knowledge_max_mib,
     ]
 
 
@@ -643,8 +671,8 @@ def run_scratch_baby_gpt(args):
     from itertools import chain, islice, zip_longest
 
     rows = {}
-    extra = iter_jsonl(args.research_dataset) if args.research_dataset and Path(args.research_dataset).is_file() else ()
-    public = iter_jsonl(args.public_dataset) if args.public_dataset and Path(args.public_dataset).is_file() else ()
+    extra = iter_jsonl(args.research_dataset, args.knowledge_max_mib * 1024 ** 2) if args.research_dataset and Path(args.research_dataset).is_file() else ()
+    public = public_rows(args)
     public_english = []
     teacher_questions = []
     mixed = chain.from_iterable(zip_longest(iter_jsonl(args.dataset), public, extra))
@@ -758,7 +786,8 @@ def main():
     p.add_argument("--base-model-id", default="Qwen/Qwen2.5-1.5B-Instruct")
     p.add_argument("--dataset")
     p.add_argument("--research-dataset")
-    p.add_argument("--public-dataset")
+    p.add_argument("--public-dataset", action="append", default=[])
+    p.add_argument("--knowledge-max-mib", type=int, default=256)
     p.add_argument("--curriculum-limit", type=int, choices=range(256, 35001), metavar="256-35000", default=2000)
     p.add_argument("--scratch-width", type=int, choices=[128, 256, 384, 512], default=256)
     p.add_argument("--scratch-layers", type=int, choices=[4, 6, 8, 12], default=6)
