@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-ACTU v5.6.0 - Production Local Neural Weight Trainer (Windows + CUDA RTX 3070/40xx/50xx)
+ACTU v5.6.1 - Production Local Neural Weight Trainer (Windows + CUDA RTX 3070/40xx/50xx)
 Features:
   - Auto-heals trainer-venv (tiktoken, sentencepiece, protobuf, blobfile, gguf, pyyaml)
   - 3-tier bulletproof tokenizer loader (works on transformers 4.x and 5.x)
