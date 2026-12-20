@@ -400,6 +400,13 @@ namespace ACTU
                 if (mode == "qlora")
                 {
                     log("[SETUP] Repairing the Python trainer packages. Your models and training data are kept.");
+                    string legacyKernels = HardwareEngine.RunProcessCapture(venvPy, "-m pip show kernels", 15000);
+                    if (!string.IsNullOrEmpty(legacyKernels) &&
+                        HardwareEngine.RunProcessStreaming(venvPy, "-m pip --isolated uninstall -y kernels", log) != 0)
+                    {
+                        log("[ERROR] Could not remove the old optional kernels package from the ACTU trainer.");
+                        return false;
+                    }
                     string installArgs = "-m pip --isolated install -r \"" + requirements + "\"";
                     if (isNvidia) installArgs += " bitsandbytes==0.46.1";
                     int installExit = HardwareEngine.RunProcessStreaming(venvPy, installArgs, log);

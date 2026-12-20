@@ -1,6 +1,11 @@
-# ACTU v5.6.2 -- AI Creation Tool for the User
+# ACTU v5.6.3 -- AI Creation Tool for the User
 
 ACTU is a Windows desktop application built with WPF. Run `ACTU-Setup.exe` to install `ACTU.exe` and the Python trainer files. ACTU sets up the trainer when you first create a model.
+
+## What's New in v5.6.3
+
+- Validates student configuration and tokenizer files in a separate ACTU cache. Training weights continue to use the existing Hugging Face cache.
+- Repairs trainer environments that still have the optional kernels package from an older version.
 
 ## What's New in v5.6.2
 

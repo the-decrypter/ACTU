@@ -38,27 +38,84 @@ def check_environment(mode, require_bitsandbytes=False):
         if installed != expected:
             raise RuntimeError(f"{package} must be {expected} (found {installed}).")
 
+    try:
+        version("kernels")
+    except PackageNotFoundError:
+        pass
+    else:
+        raise RuntimeError("The optional kernels package from the previous trainer conflicts with this environment.")
+
     from gguf.vocab import MistralTokenizerType
     from peft import get_peft_model
     from transformers import AutoModelForCausalLM, AutoTokenizer
 
 
-def load_tokenizer_safe(model_id):
-    from transformers import AutoTokenizer
+def trainer_cache_dir():
+    return Path(os.environ.get("LOCALAPPDATA", Path.home())) / "ACTU" / "trainer-cache"
 
-    try:
-        tokenizer = AutoTokenizer.from_pretrained(model_id, use_fast=True)
-    except (OSError, ValueError):
-        if Path(model_id).is_dir():
-            raise
-        print(f"[TRAINER] Refreshing tokenizer files for {model_id} from Hugging Face...", flush=True)
-        tokenizer = AutoTokenizer.from_pretrained(model_id, use_fast=True, force_download=True)
+
+def load_metadata_files(folder):
+    from transformers import AutoConfig, AutoTokenizer
+
+    with (folder / "config.json").open(encoding="utf-8") as config_file:
+        metadata = json.load(config_file)
+    if not isinstance(metadata, dict) or not metadata.get("model_type"):
+        raise ValueError("config.json is missing model_type")
+    config = AutoConfig.from_pretrained(folder, local_files_only=True)
+    tokenizer = AutoTokenizer.from_pretrained(folder, config=config, use_fast=True, local_files_only=True)
 
     if tokenizer.eos_token is None:
-        raise RuntimeError(f"The tokenizer for {model_id} is missing its end-of-sequence token.")
+        raise ValueError("The tokenizer is missing its end-of-sequence token.")
     if tokenizer.pad_token is None:
         tokenizer.pad_token = tokenizer.eos_token
-    return tokenizer
+    return config, tokenizer
+
+
+def load_student_metadata(model_id):
+    from huggingface_hub import snapshot_download
+
+    folder = Path(model_id)
+    if folder.is_dir():
+        config, tokenizer = load_metadata_files(folder)
+        return config, tokenizer, None
+
+    # Keep metadata separate from the shared Transformers cache. The older
+    # trainer can leave an unreadable model config there, even with valid weights.
+    files = (
+        "config.json", "tokenizer*", "vocab.*", "merges.txt", "spiece.model",
+        "added_tokens.json", "special_tokens_map.json", "chat_template.jinja", "chat_templates/*",
+    )
+    cache_dir = trainer_cache_dir() / "student-metadata"
+    try:
+        folder = Path(snapshot_download(model_id, allow_patterns=files, cache_dir=cache_dir))
+        try:
+            config, tokenizer = load_metadata_files(folder)
+        except (OSError, ValueError) as error:
+            print(f"[TRAINER] Refreshing invalid student metadata ({error})...", flush=True)
+            folder = Path(snapshot_download(
+                model_id, revision=folder.name, allow_patterns=files,
+                cache_dir=cache_dir, force_download=True,
+            ))
+            config, tokenizer = load_metadata_files(folder)
+    except (OSError, ValueError) as error:
+        raise RuntimeError(f"Could not load student configuration and tokenizer for {model_id}: {error}") from error
+    return config, tokenizer, folder.name
+
+
+def student_weights_path(model_id, revision):
+    from huggingface_hub import snapshot_download
+
+    if revision is None:
+        return model_id
+    # Keep existing weight downloads in the normal Hugging Face cache.
+    folder = Path(snapshot_download(
+        model_id, revision=revision,
+        allow_patterns=["model.safetensors", "model.safetensors.index.json", "model-*.safetensors",
+                        "generation_config.json"],
+    ))
+    if not (folder / "model.safetensors").is_file() and not (folder / "model.safetensors.index.json").is_file():
+        raise RuntimeError(f"No safetensors weights were found for {model_id} at revision {revision}.")
+    return folder
 
 
 def detect_lora_target_modules(model, mode):
@@ -93,7 +150,7 @@ def load_jsonl(path):
 
 def ensure_llama_cpp_converters():
     release = "b6500"
-    cache_dir = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "ACTU" / "trainer-cache" / release
+    cache_dir = trainer_cache_dir() / release
     cache_dir.mkdir(parents=True, exist_ok=True)
     base_url = f"https://raw.githubusercontent.com/ggml-org/llama.cpp/{release}"
     for filename in ("convert_hf_to_gguf.py", "convert_lora_to_gguf.py"):
@@ -113,13 +170,10 @@ def ensure_llama_cpp_converters():
 
 
 def preflight(args):
-    from transformers import AutoConfig
-
     print(f"[TRAINER] Checking tokenizer and base configuration for {args.base_model_id}...", flush=True)
-    tokenizer = load_tokenizer_safe(args.base_model_id)
+    config, tokenizer, _ = load_student_metadata(args.base_model_id)
     if not tokenizer.encode("ACTU trainer check", add_special_tokens=False):
         raise RuntimeError("The tokenizer returned no tokens for a test prompt.")
-    config = AutoConfig.from_pretrained(args.base_model_id)
     converter = ensure_llama_cpp_converters()
     result = subprocess.run(
         [sys.executable, "-c",
@@ -210,7 +264,8 @@ def run_qlora_training(args):
     print(f"[TRAINER] Prepared {len(rows)} interleaved English examples (Assistant-Only Loss Masking ON).", flush=True)
 
     emit("LOADING_BASE", 0, 1, 0.0, 45, f"Loading Student weights & tokenizer: {args.base_model_id}")
-    tokenizer = load_tokenizer_safe(args.base_model_id)
+    config, tokenizer, revision = load_student_metadata(args.base_model_id)
+    weights_path = student_weights_path(args.base_model_id, revision)
 
     is_micro = ("360m" in args.base_model_id.lower()) or ("0.5b" in args.base_model_id.lower())
     used_4bit = False
@@ -226,7 +281,8 @@ def run_qlora_training(args):
                 bnb_4bit_compute_dtype=compute_dtype,
             )
             model = AutoModelForCausalLM.from_pretrained(
-                args.base_model_id,
+                weights_path,
+                config=config,
                 quantization_config=bnb_cfg,
                 device_map="auto",
                 use_safetensors=True,
@@ -240,7 +296,8 @@ def run_qlora_training(args):
     if model is None and device == "cuda":
         print(f"[TRAINER] Loading {args.base_model_id} in native GPU {compute_dtype}...", flush=True)
         model = AutoModelForCausalLM.from_pretrained(
-            args.base_model_id,
+            weights_path,
+            config=config,
             dtype=compute_dtype,
             device_map="auto",
             use_safetensors=True,
@@ -252,7 +309,8 @@ def run_qlora_training(args):
     elif model is None:
         print("[TRAINER] CUDA not active -- training in CPU float32 LoRA mode.", flush=True)
         model = AutoModelForCausalLM.from_pretrained(
-            args.base_model_id,
+            weights_path,
+            config=config,
             dtype=torch.float32,
             use_safetensors=True,
         )
@@ -273,6 +331,7 @@ def run_qlora_training(args):
         use_rslora=False,
     )
     model = get_peft_model(model, lora_cfg)
+    lora_cfg.base_model_name_or_path = args.base_model_id
     model.train()
     trainable = sum(p.numel() for p in model.parameters() if p.requires_grad)
     total_p = sum(p.numel() for p in model.parameters())

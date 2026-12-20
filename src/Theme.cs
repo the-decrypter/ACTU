@@ -9,7 +9,7 @@ namespace ACTU
     {
         public const string AppName = "ACTU";
         public const string AppFullName = "AI Creation Tool for the User";
-        public const string AppVersion = "5.6.2";
+        public const string AppVersion = "5.6.3";
 
         [DllImport("dwmapi.dll")]
         private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
