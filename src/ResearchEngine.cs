@@ -1256,7 +1256,7 @@ namespace ACTU
                 }
                 if (File.Exists(tPath))
                 {
-                    int ctx = parallelSlots > 1 ? 16384 : 4096;
+                    int ctx = parallelSlots > 1 ? 24576 : 4096;
                     return LlamaEngine.StartModelParallel(tPath, "", ctx, gpuLayers, parallelSlots, delegate(string m) { CurrentActivity = m; });
                 }
             }
@@ -1285,7 +1285,7 @@ namespace ACTU
             // FAST PATH: 6-Slot Parallel Continuous-Batching Local AI Truth Verifier (24 docs per GPU pass!)
             if (File.Exists(PendingVerifyPath) && File.Exists(verifyScript) && !string.IsNullOrEmpty(pyExe))
             {
-                int slots = 6;
+                int slots = 8;
                 bool teacherReady = BootTeacherModelParallel(teacherFile, teacherUrl, gpuLayers, slots);
                 if (teacherReady)
                 {

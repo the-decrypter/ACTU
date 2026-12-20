@@ -83,10 +83,10 @@ def verify_microbatch(session, port, batch, min_score, domain):
     for i, it in enumerate(batch, 1):
         t = (it.get("title") or "")[:90].replace("\n", " ")
         src = it.get("source") or "WEB"
-        sn = (it.get("snippet") or "")[:450].replace("\n", " ")
+        sn = (it.get("snippet") or "")[:360].replace("\n", " ")
         lines.append(f"[{i}] ({src}) {t} :: {sn}")
 
-    reply = call_local_llama(session, port, "\n".join(lines), max_tokens=260)
+    reply = call_local_llama(session, port, "\n".join(lines), max_tokens=420)
     parsed = {}
     for ln in reply.splitlines():
         m = re.match(r"^\s*ITEM\s*\|\s*(\d+)\s*\|\s*(\d+)\s*\|\s*(VERIFIED|UNCERTAIN|REJECTED)\s*\|\s*(.+)$", ln.strip(), re.IGNORECASE)
@@ -136,7 +136,7 @@ def main():
     p.add_argument("--knowledge-dir", required=True)
     p.add_argument("--pending-file", required=True)
     p.add_argument("--port", type=int, default=18080)
-    p.add_argument("--slots", type=int, default=6)
+    p.add_argument("--slots", type=int, default=8)
     p.add_argument("--min-score", type=int, default=75)
     p.add_argument("--domain", default="General English Knowledge")
     p.add_argument("--auto-accept", type=int, default=1)
@@ -164,7 +164,7 @@ def main():
         print("VERIFY_DONE|done=0|verified=0|rejected=0|dd=0|dps=0.0", flush=True)
         return
 
-    print(f"VERIFY_LOG|Loaded {total:,} freshly scraped items -- starting {args.slots}-slot parallel GPU truth verification (4 docs/batch = {args.slots*4} concurrent)!", flush=True)
+    print(f"VERIFY_LOG|Loaded {total:,} freshly scraped items -- starting {args.slots}-slot parallel GPU truth verification (8 docs/batch = {args.slots*8} concurrent)!", flush=True)
 
     shards_dir = os.path.join(args.knowledge_dir, "Scraped", "Verified_Shards")
     os.makedirs(shards_dir, exist_ok=True)
@@ -172,7 +172,7 @@ def main():
     fts_path = os.path.join(args.knowledge_dir, "knowledge_fts.db")
 
     # Group into micro-batches of 4 documents
-    batches = [items[i:i + 4] for i in range(0, total, 4)]
+    batches = [items[i:i + 8] for i in range(0, total, 8)]
     batch_q = queue.Queue()
     for b in batches:
         batch_q.put(b)
@@ -260,7 +260,7 @@ def main():
                         clean_sn = snip[:200].replace("|", " ").replace("\r", " ").replace("\n", " ")
                         print(f"VERIFY_STAT|done={st['done']}|total={total}|verified={st['verified']}|rejected={st['rejected']}|dd={st['dd']}|dps={dps:.1f}|eta={eta}|mb={st['bytes']/(1024*1024):.2f}|src={src}|status={vd}|score={sc}|title={title}|url={url}|reason={clean_rs}|snip={clean_sn}", flush=True)
 
-    n_workers = max(1, min(8, args.slots))
+    n_workers = max(1, min(10, args.slots))
     threads = [threading.Thread(target=worker, daemon=True) for _ in range(n_workers)]
     for t in threads:
         t.start()

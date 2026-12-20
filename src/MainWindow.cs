@@ -366,7 +366,7 @@ namespace ACTU
             AddNavGroup(navStack, "System & Hardware");
             AddNavItem(navStack, "09", "Hardware", "Universal PC Specs & Skip-If-Installed Deps", "^9");
             AddNavItem(navStack, "10", "GPU Unlock", "Guided RTX / Ampere Tensor Unlock & USB", "RTX");
-            NavUpdBadge   = AddNavItem(navStack, "11", "Updates", "GitHub Releases Auto-Updater & Legacy Cleaner", "v5.2");
+            NavUpdBadge   = AddNavItem(navStack, "11", "Updates", "GitHub Releases Auto-Updater & Legacy Cleaner", "v5.3");
             AddNavGroup(navStack, "Pro Tools");
             NavApiBadge   = AddNavItem(navStack, "12", "Local API", "OpenAI-Compatible Local API Gateway", "OFF");
             AddNavItem(navStack, "13", "Agent Crew", "Multi-Agent Debate & Collaboration Studio", "CREW");
@@ -1074,7 +1074,7 @@ namespace ACTU
             left.Children.Add(WpfTheme.Field("Scrape ANY Website(s) (Paste URLs, comma-separated -- Sitemap + Stealth Spider)", rSeedUrls));
 
             rFollowOutboundChk = new CheckBox { Content = "Follow Outbound Links Across Other Sites (Scrape ANY Site Ever)", IsChecked = true, Margin = new Thickness(0, 0, 0, 5) };
-            rCommonCrawlChk = new CheckBox { Content = "Common Crawl WET Firehose (Direct Compressed Web Streams -> 300+ Mbps!)", IsChecked = true, Margin = new Thickness(0, 0, 0, 5) };
+            rCommonCrawlChk = new CheckBox { Content = "Common Crawl Ctrl+A WET Firehose (Text-Only Multi-Gzip -> 1,000+ Sites/sec!)", IsChecked = true, Margin = new Thickness(0, 0, 0, 5) };
             rBulkStreamsChk = new CheckBox { Content = "Hugging Face Direct Parquet CDN + Arrow C++ + FTS5 (1,000+/sec!)", IsChecked = true, Margin = new Thickness(0, 0, 0, 5) };
             rWorldModeChk = new CheckBox { Content = "Omniscient Mode: Scrape Bits of EVERYTHING in the World (24 Domains)", IsChecked = true, Margin = new Thickness(0, 0, 0, 5) };
             rEnglishOnlyChk = new CheckBox { Content = "Strict English Language Filter (Fluent English Only)", IsChecked = true, Margin = new Thickness(0, 0, 0, 5) };
