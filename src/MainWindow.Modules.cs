@@ -958,6 +958,33 @@ namespace ACTU
         // =============================================================
         // 11 GITHUB RELEASES AUTO-UPDATER
         // =============================================================
+        private DispatcherTimer ReleasePollTimer;
+        private bool CheckingReleases;
+        private DateTime NextReleaseCheckUtc;
+
+        private void CheckReleases(bool manual)
+        {
+            if (CheckingReleases || DateTime.UtcNow < NextReleaseCheckUtc) return;
+            string repo = AutoUpdater.GetConfiguredRepo();
+            CheckingReleases = true;
+            if (manual) upLogBox.Text = "Checking GitHub Releases...";
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                UpdateCheckResult result = AutoUpdater.CheckGitHubReleases(repo);
+                Ui(delegate
+                {
+                    CheckingReleases = false;
+                    NextReleaseCheckUtc = result.RetryAfterUtc;
+                    if (repo != AutoUpdater.GetConfiguredRepo()) return;
+                    PendingUpdateUrl = result.HasUpdate ? result.DownloadUrl : "";
+                    upInstallBtn.IsEnabled = !string.IsNullOrEmpty(PendingUpdateUrl);
+                    NavUpdBadge.Text = result.HasUpdate ? "NEW" : "v" + Theme.AppVersion;
+                    if (manual || result.HasUpdate || upLogBox.Text.StartsWith("Configured for "))
+                        upLogBox.Text = result.StatusMessage + "\r\n\r\n" + result.ReleaseNotes;
+                });
+            });
+        }
+
         private void BuildModule11Updates()
         {
             DockPanel root = new DockPanel { Margin = new Thickness(18, 14, 18, 16) };
@@ -976,18 +1003,7 @@ namespace ACTU
             chkB.Click += new RoutedEventHandler(delegate(object s, RoutedEventArgs e)
             {
                 AutoUpdater.SaveConfiguredRepo(upRepoBox.Text);
-                string r = upRepoBox.Text.Trim();
-                upLogBox.Text = "Checking https://api.github.com/repos/" + r + "/releases/latest ...\r\n";
-                ThreadPool.QueueUserWorkItem(new WaitCallback(delegate(object st)
-                {
-                    UpdateCheckResult res = AutoUpdater.CheckGitHubReleases(r);
-                    Ui(delegate()
-                    {
-                        PendingUpdateUrl = res.DownloadUrl;
-                        upInstallBtn.IsEnabled = res.HasUpdate && !string.IsNullOrEmpty(PendingUpdateUrl);
-                        upLogBox.Text = res.StatusMessage + "\r\n\r\n" + res.ReleaseNotes;
-                    });
-                }));
+                CheckReleases(true);
             });
             Button savB = WpfTheme.Btn("Save Repo", null); savB.Margin = new Thickness(6, 0, 0, 0);
             savB.Click += new RoutedEventHandler(delegate(object s, RoutedEventArgs e) { AutoUpdater.SaveConfiguredRepo(upRepoBox.Text); upLogBox.AppendText("Saved: " + upRepoBox.Text.Trim() + "\r\n"); });

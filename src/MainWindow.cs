@@ -157,23 +157,12 @@ namespace ACTU
                     RefreshUsbDrives();
                 });
 
-                string repo = AutoUpdater.GetConfiguredRepo();
-                if (!repo.Contains("YOUR_GITHUB_USERNAME"))
-                {
-                    UpdateCheckResult upd = AutoUpdater.CheckGitHubReleases(repo);
-                    if (upd.HasUpdate)
-                    {
-                        Ui(delegate()
-                        {
-                            PendingUpdateUrl = upd.DownloadUrl;
-                            upInstallBtn.IsEnabled = !string.IsNullOrEmpty(PendingUpdateUrl);
-                            upLogBox.Text = upd.StatusMessage + "\r\n\r\n" + upd.ReleaseNotes;
-                            NavUpdBadge.Text = "NEW";
-                            NavUpdBadge.SetResourceReference(TextBlock.ForegroundProperty, "OkBrush");
-                        });
-                    }
-                }
             }));
+            ReleasePollTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(15) };
+            ReleasePollTimer.Tick += delegate { CheckReleases(false); };
+            ReleasePollTimer.Start();
+            Closed += delegate { ReleasePollTimer.Stop(); };
+            CheckReleases(false);
         }
 
         protected void Ui(Action act)
@@ -810,8 +799,15 @@ namespace ACTU
             bLocDir.Click += new RoutedEventHandler(delegate(object s, RoutedEventArgs e) { string d = PickFolder(); if (!string.IsNullOrEmpty(d)) tLocalPath.Text = d; });
             DockPanel.SetDock(bLocDir, Dock.Right);
             tLocalPath = new TextBox();
-            locPick.Children.Add(bLocDir); locPick.Children.Add(tLocalPath);
-            right.Children.Add(WpfTheme.TwoCol(WpfTheme.Field("Extra Quick Web Topics", tTopics), WpfTheme.Field("Local Codebase / Folder", locPick), 10));
+            Button datasetFile = WpfTheme.Btn("JSONL", null);
+            datasetFile.Click += new RoutedEventHandler(delegate(object s, RoutedEventArgs e)
+            {
+                Microsoft.Win32.OpenFileDialog dialog = new Microsoft.Win32.OpenFileDialog { Filter = "Training examples (*.jsonl)|*.jsonl" };
+                if (dialog.ShowDialog(this) == true) tLocalPath.Text = dialog.FileName;
+            });
+            DockPanel.SetDock(datasetFile, Dock.Right);
+            locPick.Children.Add(bLocDir); locPick.Children.Add(datasetFile); locPick.Children.Add(tLocalPath);
+            right.Children.Add(WpfTheme.TwoCol(WpfTheme.Field("Extra Quick Web Topics", tTopics), WpfTheme.Field("Local Folder / Training JSONL", locPick), 10));
 
             tRules = new TextBox { AcceptsReturn = true, Height = 54, TextWrapping = TextWrapping.Wrap, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
             right.Children.Add(WpfTheme.Field("Extra Custom Rules / Directives", tRules));

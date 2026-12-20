@@ -597,7 +597,8 @@ namespace ACTU
             }
             string cachedKey;
             bool matchingRetry = resume != null && resume.TryGetValue("settings", out cachedKey) && cachedKey == curriculumKey;
-            int savedPairs = matchingRetry || spec.ReuseSavedCurriculum ? CountCurriculumPairs(dsPath, ser) : 0;
+            bool directImport = string.Equals(Path.GetExtension(spec.LocalKnowledgePath), ".jsonl", StringComparison.OrdinalIgnoreCase);
+            int savedPairs = (matchingRetry && !directImport) || spec.ReuseSavedCurriculum ? CountCurriculumPairs(dsPath, ser) : 0;
             if (spec.ReuseSavedCurriculum && savedPairs < 2)
             {
                 send("ERROR", 0, 0, 1, 0, 0, "[ERROR] No usable saved curriculum exists for " + spec.Name +
@@ -615,6 +616,42 @@ namespace ACTU
                     }));
                 send("RESEARCH", 24, 0, 1, 0, initialEst.TrainSeconds + initialEst.ConvertSeconds,
                     "[OK] Resuming with " + savedPairs + " saved training pairs for " + spec.Name + ".");
+            }
+
+            if (savedPairs < 2 && directImport)
+            {
+                List<string> imported = new List<string>();
+                try
+                {
+                    int lineNumber = 0;
+                    foreach (string line in File.ReadLines(spec.LocalKnowledgePath))
+                    {
+                        if (CancelTrainRequested) return false;
+                        lineNumber++;
+                        if (string.IsNullOrWhiteSpace(line)) continue;
+                        Dictionary<string, string> pair;
+                        try { pair = ser.Deserialize<Dictionary<string, string>>(line); }
+                        catch (ArgumentException) { throw new InvalidDataException("Invalid JSON on line " + lineNumber); }
+                        catch (InvalidOperationException) { throw new InvalidDataException("Invalid JSON on line " + lineNumber); }
+                        string question, answer;
+                        if (pair == null || !pair.TryGetValue("instruction", out question) || string.IsNullOrWhiteSpace(question)
+                            || !pair.TryGetValue("output", out answer) || string.IsNullOrWhiteSpace(answer))
+                            throw new InvalidDataException("Line " + lineNumber + " needs nonempty instruction and output fields.");
+                        imported.Add(ser.Serialize(new Dictionary<string, string> { { "instruction", question }, { "output", answer } }));
+                    }
+                    if (imported.Count < 2) throw new InvalidDataException("Provide at least two training examples.");
+                    WriteTrainingFile(dsPath, string.Join("\n", imported) + "\n");
+                    savedPairs = spec.CurriculumPairCount = imported.Count;
+                    WriteTrainingFile(resumePath, ser.Serialize(new Dictionary<string, string> {
+                        { "settings", curriculumKey }, { "knowledge", spec.BakedKnowledge }
+                    }));
+                    send("RESEARCH", 24, 0, 1, 0, initialEst.TotalSeconds, "[OK] Imported " + savedPairs + " examples. Skipping teacher generation.");
+                }
+                catch (Exception ex)
+                {
+                    send("ERROR", 0, 0, 1, 0, 0, "[ERROR] Could not import training examples: " + ex.Message);
+                    return false;
+                }
             }
 
             // STAGE 1: Ensure llama.cpp + Teacher GGUF + Student Base GGUF
@@ -727,6 +764,7 @@ namespace ACTU
                             "You are a Teacher AI training a brand-new Student AI named '" + spec.Name + "'.\n" +
                             "Student Purpose: " + spec.Purpose + "\n" +
                             "Student Alignment: " + spec.Alignment + " | Tone: " + spec.Tone + " | Verbosity: " + spec.Verbosity + " | Format: " + spec.FormatStyle + "\n" +
+                            "The answer must never impersonate the teacher or mention the teacher, base checkpoint, or training process. Avoid identity questions; focus on the requested skill.\n" +
                             "Student MUST Excel At: " + spec.GoodAt + "\n" +
                             "Student MUST Strictly Avoid: " + spec.BadAt + "\n" +
                             "Generate 1 unique, high-value training example (#" + i + ") showing a realistic user prompt and the ideal response in '" + spec.Name + "'s exact voice.\n" +

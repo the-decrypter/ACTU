@@ -5,7 +5,7 @@ Three ultra-optimized text-only engines saturating 300+ Mbps download / 30 Mbps 
   A) Common Crawl Direct WET Multi-Member Gzip Firehose
      (Pre-extracted Ctrl+A plain text of real websites -- zero HTML/images/CSS/JS!
       Uses true multi-member zlib streaming so every WARC record in every .wet.gz streams at 1,000+ sites/sec!)
-  B) Async 200-Coroutine Text-Only Any-Site Spider (aiohttp + curl_cffi AsyncSession + selectolax C)
+  B) Async 200-Coroutine Text-Only Any-Site Spider (aiohttp + selectolax)
      (Checks /llms.txt first, aborts non-text Content-Types instantly, caps raw HTML stream at 96 KB,
       and extracts pure Ctrl+A body text without downloading a single image, font, video, or CSS file!)
   C) Direct Hugging Face CDN Parquet Multi-Stream (pyarrow C++ RowGroup decoder)
@@ -37,7 +37,6 @@ def ensure_deps():
         ("requests", "requests"),
         ("aiohttp", "aiohttp"),
         ("pyarrow", "pyarrow"),
-        ("curl_cffi", "curl_cffi"),
         ("selectolax", "selectolax"),
     ]
     missing = []
@@ -65,12 +64,6 @@ try:
     HAS_PYARROW = True
 except Exception:
     HAS_PYARROW = False
-
-try:
-    from curl_cffi import requests as curl_requests
-    HAS_CURL_CFFI = True
-except Exception:
-    HAS_CURL_CFFI = False
 
 try:
     from selectolax.parser import HTMLParser as SelectolaxParser
@@ -647,7 +640,7 @@ def main():
                 threads.append(t)
 
     # -----------------------------------------------------------------
-    # ENGINE B: ASYNC 200-COROUTINE TEXT-ONLY LIVE ANY-SITE SPIDER (aiohttp + curl_cffi)
+    # ENGINE B: ASYNC 200-COROUTINE TEXT-ONLY LIVE ANY-SITE SPIDER (aiohttp)
     # -----------------------------------------------------------------
     if seed_urls and HAS_AIOHTTP:
         def run_async_text_spider():
@@ -657,13 +650,11 @@ def main():
                 seen_u = set()
 
                 def add_url(u):
-                    if u in seen_u or len(seen_u) > 250000:
+                    u = urllib.parse.urldefrag(u).url
+                    if u in seen_u or len(seen_u) >= 250000 or aio_q.full():
                         return
                     seen_u.add(u)
-                    try:
-                        aio_q.put_nowait(u)
-                    except asyncio.QueueFull:
-                        pass
+                    aio_q.put_nowait(u)
 
                 for su in seed_urls:
                     add_url(su)
@@ -673,14 +664,16 @@ def main():
                     loop = asyncio.get_running_loop()
                     with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(seed_urls))) as ex:
                         sm_futs = [loop.run_in_executor(ex, discover_sitemaps_fast, su) for su in seed_urls]
-                        for res_list in await asyncio.gather(*sm_futs):
+                        for res_list in await asyncio.gather(*sm_futs, return_exceptions=True):
+                            if isinstance(res_list, Exception):
+                                continue
                             for u in res_list:
                                 add_url(u)
 
                 concurrency = max(40, min(200, args.workers * 5))
                 print(f"MACH_LOG|[TEXT-ONLY SPIDER] Firing {concurrency} async text-only coroutines (96KB cap, zero images/CSS/JS)!", flush=True)
 
-                conn = aiohttp.TCPConnector(limit=concurrency, ttl_dns_cache=600, ssl=False, force_close=False)
+                conn = aiohttp.TCPConnector(limit=concurrency, limit_per_host=6, ttl_dns_cache=600)
                 timeout = aiohttp.ClientTimeout(total=6.5, connect=3.0, sock_read=4.5)
                 headers = {
                     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
@@ -688,8 +681,6 @@ def main():
                     "Accept-Encoding": "gzip, deflate",
                     "Accept-Language": "en-US,en;q=0.9",
                 }
-
-                curl_sess = curl_requests.AsyncSession(impersonate="chrome", max_clients=64) if HAS_CURL_CFFI else None
 
                 async with aiohttp.ClientSession(connector=conn, timeout=timeout, headers=headers) as aio_sess:
                     async def spider_coro():
@@ -725,12 +716,6 @@ def main():
                                             raw_b = b"".join(chunks)
                                             nbytes = len(raw_b)
                                             raw_text = raw_b.decode("utf-8", errors="ignore")
-                                    elif resp.status in (403, 429, 503) and curl_sess is not None:
-                                        # Stealth Chrome TLS fallback for bot-protected sites!
-                                        cr = await curl_sess.get(u, timeout=5)
-                                        if cr.status_code == 200:
-                                            nbytes = min(len(cr.content), 98304)
-                                            raw_text = cr.content[:98304].decode("utf-8", errors="ignore")
                             except Exception:
                                 continue
 
@@ -771,12 +756,6 @@ def main():
                             push_batch(local_batch)
 
                     await asyncio.gather(*(spider_coro() for _ in range(concurrency)))
-
-                if curl_sess is not None:
-                    try:
-                        await curl_sess.close()
-                    except Exception:
-                        pass
 
             try:
                 asyncio.run(async_spider_main())

@@ -29,3 +29,14 @@ ACTU is a Windows desktop application built with WPF. Run `ACTU-Setup.exe` to in
 * **12 Local OpenAI-Compatible API Gateway:** Serve all of your trained ACTU AIs on `http://127.0.0.1:11440/v1` for VS Code, Cursor, or Python.
 * **13 Multi-Agent Crew & Debate Studio:** Run 3 trained AIs in collaborative or head-to-head debate rounds with final synthesis.
 * **14 Utility Toolbox:** Live Token Counter, GPU VRAM Calculator, Binary GGUF Header/Metadata Inspector, and Local Python/PowerShell Scratchpad.
+
+### Train on your own examples
+
+In **Train New AI**, select **JSONL** next to the local folder field, choose a student preset, and leave **Reuse saved training examples for this model name** unchecked to read the file. Use a new model name if you want to keep an earlier curriculum and adapter.
+
+Each line must be a JSON object with an `instruction` and its desired `output`. Include at least two examples. ACTU trains on those pairs directly and skips teacher generation.
+
+```jsonl
+{"instruction":"How should a status update start?","output":"Start with the current status in one sentence."}
+{"instruction":"What should a status update include next?","output":"List any blockers and identify the next action."}
+```

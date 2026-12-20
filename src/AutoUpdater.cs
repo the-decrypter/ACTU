@@ -22,6 +22,7 @@ namespace ACTU
 
     {
 
+        public DateTime RetryAfterUtc;
         public bool HasUpdate = false;
 
         public string LatestVersion = Theme.AppVersion;
@@ -202,6 +203,27 @@ namespace ACTU
 
             }
 
+            catch (WebException ex)
+            {
+                using (HttpWebResponse response = ex.Response as HttpWebResponse)
+                {
+                    if (response != null && ((int)response.StatusCode == 429 || response.StatusCode == HttpStatusCode.Forbidden))
+                    {
+                        long reset;
+                        int delay;
+                        DateTime now = DateTime.UtcNow;
+                        res.RetryAfterUtc = now.AddMinutes(5);
+                        if (int.TryParse(response.Headers["Retry-After"], out delay) && delay > 0)
+                            res.RetryAfterUtc = now.AddSeconds(delay);
+                        if (long.TryParse(response.Headers["X-RateLimit-Reset"], out reset) && reset > 0 && reset < 253402300799L)
+                        {
+                            DateTime resetUtc = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc).AddSeconds(reset);
+                            if (resetUtc > res.RetryAfterUtc) res.RetryAfterUtc = resetUtc;
+                        }
+                    }
+                }
+                res.StatusMessage = "GitHub update check: " + ex.Message;
+            }
             catch (Exception ex)
 
             {
