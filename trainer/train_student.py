@@ -1,12 +1,17 @@
 #!/usr/bin/env python3
 """ACTU local QLoRA and from-scratch neural weight trainer."""
 import argparse
+from fnmatch import fnmatchcase
+import gc
+import hashlib
 import json
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 import math
 import os
 import random
+import shutil
+import stat
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -64,7 +69,6 @@ def load_metadata_files(folder):
         raise ValueError("config.json is missing model_type")
     config = AutoConfig.from_pretrained(folder, local_files_only=True)
     tokenizer = AutoTokenizer.from_pretrained(folder, config=config, use_fast=True, local_files_only=True)
-
     if tokenizer.eos_token is None:
         raise ValueError("The tokenizer is missing its end-of-sequence token.")
     if tokenizer.pad_token is None:
@@ -72,62 +76,133 @@ def load_metadata_files(folder):
     return config, tokenizer
 
 
-def load_student_metadata(model_id):
-    from huggingface_hub import snapshot_download
+def has_regular_file(path, size=None):
+    try:
+        info = path.lstat()
+    except OSError:
+        return False
+    return (
+        stat.S_ISREG(info.st_mode)
+        and not (getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+        and (size is None or info.st_size == size)
+    )
+
+
+def validate_weights(folder):
+    from safetensors import safe_open
+
+    index = folder / "model.safetensors.index.json"
+    if has_regular_file(index):
+        shards = set(json.loads(index.read_text(encoding="utf-8"))["weight_map"].values())
+    else:
+        shards = {"model.safetensors"}
+    if not shards:
+        raise ValueError("The student checkpoint contains no weight shards.")
+    for filename in sorted(shards):
+        path = folder / filename
+        if Path(filename).name != filename or not has_regular_file(path):
+            raise ValueError(f"The student checkpoint is missing a regular file: {filename}")
+        with safe_open(path, framework="np") as shard:
+            if not shard.keys():
+                raise ValueError(f"The student checkpoint is empty: {filename}")
+
+
+def copy_cached_weights(repo_id, item, destination):
+    from huggingface_hub.constants import HF_HUB_CACHE
+
+    if not item.lfs or not item.rfilename.endswith(".safetensors"):
+        return False
+    digest = item.lfs.sha256
+    blob = Path(HF_HUB_CACHE) / ("models--" + repo_id.replace("/", "--")) / "blobs" / digest
+    if not has_regular_file(blob, item.size):
+        return False
+    partial = destination.with_suffix(".copying")
+    try:
+        with blob.open("rb") as src, partial.open("wb") as dst:
+            checksum = hashlib.sha256()
+            for chunk in iter(lambda: src.read(8 * 1024 * 1024), b""):
+                checksum.update(chunk)
+                dst.write(chunk)
+        if checksum.hexdigest() != digest:
+            return False
+        partial.replace(destination)
+        print(f"[TRAINER] Reused verified cached bytes for {item.rfilename}.", flush=True)
+        return True
+    except OSError:
+        return False
+    finally:
+        partial.unlink(missing_ok=True)
+
+
+def prepare_student_model(model_id):
+    from huggingface_hub import HfApi, snapshot_download
+    from huggingface_hub.utils import validate_repo_id
+    from safetensors import SafetensorError
 
     folder = Path(model_id)
     if folder.is_dir():
-        config, tokenizer = load_metadata_files(folder)
-        return config, tokenizer, None
+        validate_weights(folder)
+        load_metadata_files(folder)
+        return folder.resolve()
 
-    # Keep metadata separate from the shared Transformers cache. The older
-    # trainer can leave an unreadable model config there, even with valid weights.
-    files = (
-        "config.json", "tokenizer*", "vocab.*", "merges.txt", "spiece.model",
-        "added_tokens.json", "special_tokens_map.json", "chat_template.jinja", "chat_templates/*",
-    )
-    cache_dir = trainer_cache_dir() / "student-metadata"
+    validate_repo_id(model_id)
+    root = trainer_cache_dir() / "students" / model_id.replace("/", "--")
+    manifest_path = root / "prepared.json"
     try:
-        folder = Path(snapshot_download(model_id, allow_patterns=files, cache_dir=cache_dir))
-        try:
-            config, tokenizer = load_metadata_files(folder)
-        except (OSError, ValueError) as error:
-            print(f"[TRAINER] Refreshing invalid student metadata ({error})...", flush=True)
-            # On Windows without symlinks, force_download can fetch a new blob
-            # while leaving the corrupt file in the snapshot directory.
-            with TemporaryDirectory(dir=cache_dir) as temp_dir:
-                staging = Path(snapshot_download(
-                    model_id, revision=folder.name, allow_patterns=files,
-                    local_dir=temp_dir, force_download=True,
-                ))
-                config, tokenizer = load_metadata_files(staging)
-                for source in staging.rglob("*"):
-                    relative = source.relative_to(staging)
-                    if source.is_file() and relative.parts[0] != ".cache":
-                        dest = folder / relative
-                        dest.parent.mkdir(parents=True, exist_ok=True)
-                        source.replace(dest)
-                # Transformers records the model path in the loaded objects.
-                # Keep it pointed at the persistent snapshot before returning.
-                config, tokenizer = load_metadata_files(folder)
-    except (OSError, ValueError) as error:
-        raise RuntimeError(f"Could not load student configuration and tokenizer for {model_id}: {error}") from error
-    return config, tokenizer, folder.name
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        folder = root / manifest["revision"]
+        if all(has_regular_file(folder / name, size) for name, size in manifest["files"].items()):
+            validate_weights(folder)
+            load_metadata_files(folder)
+            return folder
+    except (OSError, ValueError, KeyError, RuntimeError, SafetensorError) as error:
+        if manifest_path.exists():
+            print(f"[TRAINER] Rechecking the saved student files ({error}).", flush=True)
 
+    info = HfApi().model_info(model_id, files_metadata=True)
+    folder = root / info.sha
+    folder.mkdir(parents=True, exist_ok=True)
+    patterns = (
+        "config.json", "generation_config.json", "tokenizer*", "vocab.*", "merges.txt", "spiece.model",
+        "added_tokens.json", "special_tokens_map.json", "chat_template.jinja", "chat_templates/*",
+        "model.safetensors", "model.safetensors.index.json", "model-*.safetensors",
+    )
+    files = [item for item in info.siblings if any(fnmatchcase(item.rfilename, mask) for mask in patterns)]
+    if not any(item.rfilename.endswith(".safetensors") for item in files):
+        raise ValueError(f"{model_id} has no supported safetensors checkpoint.")
 
-def student_weights_path(model_id, revision):
-    from huggingface_hub import snapshot_download
+    def download(names):
+        if names:
+            snapshot_download(
+                model_id, revision=info.sha, local_dir=folder, allow_patterns=names,
+                cache_dir=trainer_cache_dir() / "hub-downloads", force_download=True,
+            )
 
-    if revision is None:
-        return model_id
-    # Keep existing weight downloads in the normal Hugging Face cache.
-    folder = Path(snapshot_download(
-        model_id, revision=revision,
-        allow_patterns=["model.safetensors", "model.safetensors.index.json", "model-*.safetensors",
-                        "generation_config.json"],
-    ))
-    if not (folder / "model.safetensors").is_file() and not (folder / "model.safetensors.index.json").is_file():
-        raise RuntimeError(f"No safetensors weights were found for {model_id} at revision {revision}.")
+    missing = []
+    for item in files:
+        destination = folder / item.rfilename
+        if has_regular_file(destination, item.size):
+            continue
+        if not copy_cached_weights(model_id, item, destination):
+            destination.unlink(missing_ok=True)
+            missing.append(item.rfilename)
+    download(missing)
+    try:
+        validate_weights(folder)
+        load_metadata_files(folder)
+    except (OSError, ValueError, SafetensorError) as error:
+        print(f"[TRAINER] Replacing unreadable local student files ({error}).", flush=True)
+        download([item.rfilename for item in files if item.rfilename not in missing])
+        validate_weights(folder)
+        load_metadata_files(folder)
+    if not all(has_regular_file(folder / item.rfilename, item.size) for item in files):
+        raise RuntimeError("The prepared student files failed the download size or regular-file check.")
+
+    partial = manifest_path.with_suffix(".tmp")
+    partial.write_text(json.dumps({"revision": info.sha, "files": {
+        item.rfilename: item.size for item in files
+    }}), encoding="utf-8")
+    partial.replace(manifest_path)
     return folder
 
 
@@ -183,20 +258,31 @@ def ensure_llama_cpp_converters():
 
 
 def preflight(args):
-    print(f"[TRAINER] Checking tokenizer and base configuration for {args.base_model_id}...", flush=True)
-    config, tokenizer, _ = load_student_metadata(args.base_model_id)
-    if not tokenizer.encode("ACTU trainer check", add_special_tokens=False):
-        raise RuntimeError("The tokenizer returned no tokens for a test prompt.")
-    converter = ensure_llama_cpp_converters()
-    result = subprocess.run(
-        [sys.executable, "-c",
-         "import sys; from convert_hf_to_gguf import ModelBase; ModelBase.from_model_architecture(sys.argv[1])",
-         config.architectures[0]],
-        cwd=converter.parent,
-    )
-    if result.returncode != 0:
-        raise RuntimeError("The llama.cpp exporter could not load or does not support this student model.")
-    print("[OK] Student tokenizer and GGUF exporter passed preflight.", flush=True)
+    import torch
+
+    if args.expect_cuda and not torch.cuda.is_available():
+        raise RuntimeError("This PC has an NVIDIA GPU, but the trainer cannot start CUDA. Check the NVIDIA driver and PyTorch CUDA installation.")
+
+    print(f"[TRAINER] Preparing verified local files for {args.base_model_id}...", flush=True)
+    folder = prepare_student_model(args.base_model_id)
+    ensure_llama_cpp_converters()
+    if args.probe:
+        print("[TRAINER] Testing one optimizer step and GGUF export before starting the teacher...", flush=True)
+        with TemporaryDirectory(prefix="actu-probe-", dir=trainer_cache_dir()) as directory:
+            probe = argparse.Namespace(**vars(args))
+            probe.prepared_model = folder
+            probe.output_dir = directory
+            probe.agent_name = "probe"
+            probe.epochs = 1
+            probe.max_steps = 1
+            probe.system_prompt = "Answer the question clearly."
+            probe.dataset = str(Path(directory) / "probe.jsonl")
+            row = {"instruction": "Give a simple explanation.", "output": "This is an example. " * args.max_seq_len}
+            Path(probe.dataset).write_text((json.dumps(row) + "\n") * 2, encoding="utf-8")
+            backend = run_qlora_training(probe)
+            print(f"ACTU_BACKEND={backend}", flush=True)
+    print(f"ACTU_PREPARED_MODEL={folder}", flush=True)
+    print("[OK] Student model and GGUF exporter passed preflight.", flush=True)
 
 
 def build_interleaved_curriculum(rows):
@@ -277,15 +363,30 @@ def run_qlora_training(args):
     print(f"[TRAINER] Prepared {len(rows)} interleaved English examples (Assistant-Only Loss Masking ON).", flush=True)
 
     emit("LOADING_BASE", 0, 1, 0.0, 45, f"Loading Student weights & tokenizer: {args.base_model_id}")
-    config, tokenizer, revision = load_student_metadata(args.base_model_id)
-    weights_path = student_weights_path(args.base_model_id, revision)
+    weights_path = Path(args.prepared_model) if args.prepared_model else prepare_student_model(args.base_model_id)
+    config, tokenizer = load_metadata_files(weights_path)
+    peft_dir = Path(args.output_dir).resolve() / "peft_adapter"
+    completed_path = peft_dir / "training-complete.json"
+    signature = training_signature(args, weights_path)
+    try:
+        completed = json.loads(completed_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        completed = {}
+    if completed.get("signature") == signature and all(
+        has_regular_file(peft_dir / name) for name in ("adapter_model.safetensors", "adapter_config.json", "config.json")
+    ):
+        print("[TRAINER] Resuming GGUF export from saved trained weights.", flush=True)
+        return export_adapter(args, peft_dir, completed["steps"], completed["loss"], completed["backend"])
+
+    if args.expect_cuda and device != "cuda":
+        raise RuntimeError("CUDA became unavailable after preflight.")
 
     is_micro = ("360m" in args.base_model_id.lower()) or ("0.5b" in args.base_model_id.lower())
     used_4bit = False
     model = None
-    compute_dtype = torch.bfloat16 if (device == "cuda" and torch.cuda.is_bf16_supported()) else torch.float16
+    compute_dtype = torch.bfloat16 if (device == "cuda" and torch.cuda.is_bf16_supported(including_emulation=False)) else torch.float16
 
-    if device == "cuda" and not is_micro:
+    if device == "cuda" and args.backend != "native" and (args.backend == "4bit" or not is_micro):
         try:
             bnb_cfg = BitsAndBytesConfig(
                 load_in_4bit=True,
@@ -297,14 +398,21 @@ def run_qlora_training(args):
                 weights_path,
                 config=config,
                 quantization_config=bnb_cfg,
-                device_map="auto",
+                device_map={"": 0},
                 use_safetensors=True,
             )
-            model = prepare_model_for_kbit_training(model, use_gradient_checkpointing=True)
+            model = prepare_model_for_kbit_training(
+                model, use_gradient_checkpointing=True, gradient_checkpointing_kwargs={"use_reentrant": False},
+            )
             used_4bit = True
         except Exception as e_bnb:
-            print(f"[TRAINER] 4-bit QLoRA note ({e_bnb}); falling back to native GPU {compute_dtype} LoRA...", flush=True)
+            if args.backend == "4bit":
+                raise
+            print(f"[TRAINER] 4-bit load did not work ({e_bnb}). Trying native GPU LoRA...", flush=True)
             model = None
+        if model is None:
+            gc.collect()
+            torch.cuda.empty_cache()
 
     if model is None and device == "cuda":
         print(f"[TRAINER] Loading {args.base_model_id} in native GPU {compute_dtype}...", flush=True)
@@ -312,13 +420,10 @@ def run_qlora_training(args):
             weights_path,
             config=config,
             dtype=compute_dtype,
-            device_map="auto",
+            device_map={"": 0},
             use_safetensors=True,
         )
-        try:
-            model.gradient_checkpointing_enable()
-        except Exception:
-            pass
+        model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
     elif model is None:
         print("[TRAINER] CUDA not active -- training in CPU float32 LoRA mode.", flush=True)
         model = AutoModelForCausalLM.from_pretrained(
@@ -359,21 +464,8 @@ def run_qlora_training(args):
         raise RuntimeError("Fewer than 2 tokenized samples survived max_seq_len filtering.")
 
     trainable_params = [p for p in model.parameters() if p.requires_grad]
-    optimizer = None
+    optimizer = torch.optim.AdamW(trainable_params, lr=args.learning_rate, weight_decay=0.01)
     opt_name = "AdamW"
-    if device == "cuda" and used_4bit:
-        try:
-            import bitsandbytes as bnb
-            optimizer = bnb.optim.PagedAdamW8bit(trainable_params, lr=args.learning_rate, weight_decay=0.01)
-            opt_name = "PagedAdamW8bit (75% less VRAM)"
-        except Exception:
-            optimizer = None
-    if optimizer is None:
-        try:
-            optimizer = torch.optim.AdamW(trainable_params, lr=args.learning_rate, weight_decay=0.01, fused=(device == "cuda"))
-            opt_name = "Fused CUDA AdamW" if device == "cuda" else "AdamW"
-        except Exception:
-            optimizer = torch.optim.AdamW(trainable_params, lr=args.learning_rate, weight_decay=0.01)
 
     grad_accum = max(1, args.grad_accum)
     total_examples = len(samples) * args.epochs
@@ -404,8 +496,11 @@ def run_qlora_training(args):
             labels = labels.to(model.device)
             outputs = model(input_ids=input_ids, labels=labels)
             loss = outputs.loss / grad_accum
+            loss_value = float(outputs.loss.item())
+            if not math.isfinite(loss_value):
+                raise RuntimeError(f"Training produced a non-finite loss at step {step + 1}.")
             loss.backward()
-            running_loss += float(outputs.loss.item())
+            running_loss += loss_value
             accum_count += 1
 
             if accum_count >= grad_accum or (epoch == args.epochs - 1 and idx == len(samples) - 1):
@@ -426,21 +521,39 @@ def run_qlora_training(args):
         if step >= total_steps:
             break
 
-    peft_dir = os.path.join(args.output_dir, "peft_adapter")
-    os.makedirs(peft_dir, exist_ok=True)
+    peft_dir.mkdir(parents=True, exist_ok=True)
+    completed_path.unlink(missing_ok=True)
     model.save_pretrained(peft_dir)
     model.config.save_pretrained(peft_dir)
-    try:
-        tokenizer.save_pretrained(peft_dir)
-    except Exception:
-        pass
+    tokenizer.save_pretrained(peft_dir)
+    backend = "4bit" if used_4bit else "native"
+    completed_tmp = completed_path.with_suffix(".tmp")
+    completed_tmp.write_text(json.dumps({
+        "signature": signature, "steps": step, "loss": avg_loss, "backend": backend,
+    }), encoding="utf-8")
+    completed_tmp.replace(completed_path)
     print(f"[TRAINER] Saved trained PEFT neural weights to: {peft_dir}", flush=True)
 
     del model
-    if torch.cuda.is_available():
+    if device == "cuda":
         torch.cuda.empty_cache()
+    return export_adapter(args, peft_dir, step, avg_loss, backend)
 
-    emit("CONVERTING_GGUF", total_steps, total_steps, 0.0, 20, "Converting trained LoRA weights to native GGUF...")
+
+def training_signature(args, weights_path):
+    with open(args.dataset, "rb") as dataset:
+        dataset_id = hashlib.file_digest(dataset, "sha256").hexdigest()
+    return [
+        str(weights_path.resolve()), args.base_model_id, dataset_id, args.system_prompt, args.epochs,
+        args.max_steps, args.lora_r, args.lora_alpha, args.learning_rate, args.grad_accum,
+        args.max_seq_len, args.target_modules, args.backend,
+    ]
+
+
+def export_adapter(args, peft_dir, total_steps, loss, backend):
+    from gguf import GGUFReader
+
+    emit("CONVERTING_GGUF", total_steps, total_steps, loss, 20, "Converting trained LoRA weights to native GGUF...")
     conv_py = ensure_llama_cpp_converters()
     gguf_out = Path(args.output_dir).resolve() / f"{args.agent_name}-lora.gguf"
     partial = gguf_out.with_suffix(".gguf.part")
@@ -454,16 +567,19 @@ def run_qlora_training(args):
         subprocess.run(cmd, cwd=conv_py.parent, check=True)
         if not partial.is_file() or partial.stat().st_size < 1024:
             raise RuntimeError(f"Exported LoRA GGUF missing or empty: {partial}")
-        with partial.open("rb") as exported:
-            if exported.read(4) != b"GGUF":
-                raise RuntimeError(f"Exported file does not have a valid GGUF header: {partial}")
+        reader = GGUFReader(partial)
+        if not reader.tensors:
+            raise RuntimeError(f"Exported LoRA contains no tensors: {partial}")
+        del reader
         partial.replace(gguf_out)
     finally:
         partial.unlink(missing_ok=True)
     print(f"[EXPORT] Verified valid GGUF LoRA ({os.path.getsize(gguf_out) / (1024*1024):.2f} MB): {gguf_out}", flush=True)
 
-    emit("DONE", total_steps, total_steps, 0.0, 0, f"REAL TRAINED WEIGHTS READY: {gguf_out}")
+    (peft_dir / "training-complete.json").unlink(missing_ok=True)
+    emit("DONE", total_steps, total_steps, loss, 0, f"REAL TRAINED WEIGHTS READY: {gguf_out}")
     print(f"LORA_GGUF_OUTPUT={gguf_out}", flush=True)
+    return backend
 
 
 def run_scratch_baby_gpt(args):
@@ -554,6 +670,10 @@ def main():
     setup.add_argument("--check-environment", action="store_true")
     setup.add_argument("--preflight", action="store_true")
     p.add_argument("--require-bitsandbytes", action="store_true")
+    p.add_argument("--expect-cuda", action="store_true")
+    p.add_argument("--probe", action="store_true")
+    p.add_argument("--prepared-model")
+    p.add_argument("--backend", choices=["auto", "4bit", "native"], default="auto")
     p.add_argument("--agent-name")
     p.add_argument("--base-model-id", default="Qwen/Qwen2.5-1.5B-Instruct")
     p.add_argument("--dataset")

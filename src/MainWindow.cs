@@ -51,7 +51,7 @@ namespace ACTU
         protected TextBox tLr, tTemp, tTopP, tTopK, tRPen, tNgl, tMaxTok, tSeed, tStops;
         protected ComboBox tMode, tTeacher, tStudent, tAlign, tTone, tVerb, tFmt, tReason, tRank, tCtx, tLoraMods, tPresetCombo;
         protected Slider tSamples, tEpochs, tSteps, sCode, sMath, sCre, sDep, sPush, sSkep, sHumor, sJargon, sRefusal;
-        protected CheckBox tIncRes, tCWeb, tCDisk, tCMem, tThinkTags;
+        protected CheckBox tReuseCurriculum, tIncRes, tCWeb, tCDisk, tCMem, tThinkTags;
         protected List<TraitChip> GoodChips = new List<TraitChip>();
         protected List<TraitChip> BadChips = new List<TraitChip>();
         protected TextBlock tEstLbl, trPhaseLbl, trStepLbl, trLossLbl, trEtaLbl, trElapsedLbl;
@@ -728,6 +728,8 @@ namespace ACTU
             tCWeb   = new CheckBox { Content = "Internet Access", IsChecked = true, Margin = new Thickness(0, 0, 14, 6) };
             tCDisk  = new CheckBox { Content = "Local Storage", IsChecked = true, Margin = new Thickness(0, 0, 14, 6) };
             tCMem   = new CheckBox { Content = "Long-Term Memory", IsChecked = true, Margin = new Thickness(0, 0, 14, 6) };
+            tReuseCurriculum = new CheckBox { Content = "Reuse saved training examples for this model name", Margin = new Thickness(0, 0, 14, 6) };
+            permWrap.Children.Add(tReuseCurriculum);
             permWrap.Children.Add(tIncRes); permWrap.Children.Add(tCWeb); permWrap.Children.Add(tCDisk); permWrap.Children.Add(tCMem);
             left.Children.Add(permWrap);
 
@@ -991,6 +993,7 @@ namespace ACTU
             sp.TrainingEpochs = (int)Math.Round(tEpochs.Value);
             sp.MaxSteps = (int)Math.Round(tSteps.Value);
             sp.IncludeVerifiedResearch = (tIncRes.IsChecked == true);
+            sp.ReuseSavedCurriculum = (tReuseCurriculum.IsChecked == true);
             sp.EnableWebAccess = (tCWeb.IsChecked == true);
             sp.EnableStorageAccess = (tCDisk.IsChecked == true);
             sp.EnableLongTermMemory = (tCMem.IsChecked == true);
@@ -1028,7 +1031,7 @@ namespace ACTU
 
         protected void UpdateTrainingEstimate()
         {
-            if (tEstLbl == null || tStudent == null || tStops == null || tIncRes == null || tCWeb == null || tBadCustom == null) return;
+            if (tEstLbl == null || tStudent == null || tStops == null || tIncRes == null || tReuseCurriculum == null || tCWeb == null || tBadCustom == null) return;
             TrainingEstimate est = ForgeEngine.EstimateTrainingBreakdown(CollectTrainerSpec(), HW);
             tEstLbl.Text = est.SummaryText + "  |  Verified Research Ready: " + ResearchEngine.StatVerified + " facts";
         }

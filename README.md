@@ -1,6 +1,12 @@
-# ACTU v5.6.3 -- AI Creation Tool for the User
+# ACTU v5.7.0 -- AI Creation Tool for the User
 
 ACTU is a Windows desktop application built with WPF. Run `ACTU-Setup.exe` to install `ACTU.exe` and the Python trainer files. ACTU sets up the trainer when you first create a model.
+
+## What's New in v5.7.0
+
+- Prepares an ordinary local copy of the complete student checkpoint before starting the teacher. Existing readable weight blobs can be reused after verification.
+- On NVIDIA, runs one training step and a GGUF export on the selected model before starting distillation.
+- Retries can reuse saved training examples and continue export from finished adapter weights. Select **Reuse saved training examples for this model name** to use a curriculum produced by an older ACTU version.
 
 ## What's New in v5.6.3
 

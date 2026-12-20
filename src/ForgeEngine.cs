@@ -79,6 +79,7 @@ namespace ACTU
         public string CustomUrls = "";
         public string LocalKnowledgePath = "";
         public bool IncludeVerifiedResearch = true;
+        public bool ReuseSavedCurriculum = false;
 
         public int DatasetSamples = 40;
         public int TrainingEpochs = 3;
@@ -536,14 +537,30 @@ namespace ACTU
             if (!EnsureTrainerVenv(hp, mode, setupLog) || CancelTrainRequested)
                 return false;
 
+            string preparedModel = "";
+            string backend = "";
+            bool expectCuda = hp != null && hp.GpuVendor == "NVIDIA";
+            string tuningArgs =
+                " --lora-r " + spec.LoraRank +
+                " --lora-alpha " + spec.LoraAlpha +
+                " --learning-rate " + spec.LearningRate.ToString(CultureInfo.InvariantCulture) +
+                " --max-seq-len " + spec.MaxSeqLen +
+                " --target-modules " + (string.IsNullOrEmpty(spec.LoraTargetModules) ? "all" : spec.LoraTargetModules);
             if (mode == "qlora")
             {
+                if (expectCuda) LlamaEngine.StopServer();
                 int preflightExit;
                 try
                 {
                     preflightExit = HardwareEngine.RunProcessStreamingCancellable(GetTrainerPythonExe(),
-                        "\"" + trainScript + "\" --preflight --base-model-id \"" + spec.StudentHfRepoId + "\"",
-                        setupLog, delegate(Process proc)
+                        "\"" + trainScript + "\" --preflight --base-model-id \"" + spec.StudentHfRepoId + "\"" +
+                        (expectCuda ? " --probe --expect-cuda" : "") + tuningArgs,
+                        delegate(string line)
+                        {
+                            if (line.StartsWith("ACTU_PREPARED_MODEL=")) preparedModel = line.Substring("ACTU_PREPARED_MODEL=".Length);
+                            else if (line.StartsWith("ACTU_BACKEND=")) backend = line.Substring("ACTU_BACKEND=".Length);
+                            else if (!line.StartsWith("LORA_GGUF_OUTPUT=")) setupLog(line);
+                        }, delegate(Process proc)
                         {
                             ActiveTrainerProc = proc;
                             if (CancelTrainRequested && !proc.HasExited) proc.Kill();
@@ -554,11 +571,49 @@ namespace ACTU
                     ActiveTrainerProc = null;
                 }
                 if (CancelTrainRequested) return false;
-                if (preflightExit != 0)
+                if (preflightExit != 0 || !Directory.Exists(preparedModel) ||
+                    (expectCuda && backend != "native" && backend != "4bit"))
                 {
-                    send("ERROR", 0, 0, 1, 0, 0, "[ERROR] Student model preflight failed. See the tokenizer or exporter error above.");
+                    send("ERROR", 0, 0, 1, 0, 0, "[ERROR] Student preparation failed. See the model, CUDA, or GGUF check above.");
                     return false;
                 }
+            }
+
+            string dsPath = Path.Combine(agentDir, "curriculum.jsonl");
+            string resumePath = Path.Combine(agentDir, "curriculum.resume.json");
+            JavaScriptSerializer ser = new JavaScriptSerializer();
+            string sysCompact = BuildCompactSystemPrompt(spec, hp).Replace("\"", "'").Replace("\r", " ").Replace("\n", " ");
+            string curriculumKey = ser.Serialize(new object[] {
+                spec.Name, spec.Creator, sysCompact, spec.TeacherGgufFile, spec.DatasetSamples,
+                spec.WebTopics, spec.CustomUrls, spec.LocalKnowledgePath, spec.IncludeVerifiedResearch
+            });
+            Dictionary<string, string> resume = null;
+            if (File.Exists(resumePath))
+            {
+                try { resume = ser.Deserialize<Dictionary<string, string>>(File.ReadAllText(resumePath)); }
+                catch (ArgumentException) { }
+                catch (InvalidOperationException) { }
+            }
+            string cachedKey;
+            bool matchingRetry = resume != null && resume.TryGetValue("settings", out cachedKey) && cachedKey == curriculumKey;
+            int savedPairs = matchingRetry || spec.ReuseSavedCurriculum ? CountCurriculumPairs(dsPath, ser) : 0;
+            if (spec.ReuseSavedCurriculum && savedPairs < 2)
+            {
+                send("ERROR", 0, 0, 1, 0, 0, "[ERROR] No usable saved curriculum exists for " + spec.Name +
+                    ". Clear the reuse checkbox to generate a new curriculum.");
+                return false;
+            }
+            if (savedPairs >= 2)
+            {
+                string baked;
+                if (resume != null && resume.TryGetValue("knowledge", out baked)) spec.BakedKnowledge = baked;
+                spec.CurriculumPairCount = savedPairs;
+                if (!matchingRetry)
+                    WriteTrainingFile(resumePath, ser.Serialize(new Dictionary<string, string> {
+                        { "settings", curriculumKey }, { "knowledge", spec.BakedKnowledge }
+                    }));
+                send("RESEARCH", 24, 0, 1, 0, initialEst.TrainSeconds + initialEst.ConvertSeconds,
+                    "[OK] Resuming with " + savedPairs + " saved training pairs for " + spec.Name + ".");
             }
 
             // STAGE 1: Ensure llama.cpp + Teacher GGUF + Student Base GGUF
@@ -567,21 +622,6 @@ namespace ACTU
             {
                 LlamaEngine.InstallOrUpdateEngine(hp.RecommendedBackend, false,
                     delegate(string m) { send("PREP", 7, 0, 1, 0, initialEst.TotalSeconds, m); });
-            }
-
-            string teacherPath = Path.Combine(LlamaEngine.GgufDir, spec.TeacherGgufFile);
-            if (!File.Exists(teacherPath) && !string.IsNullOrEmpty(spec.TeacherGgufUrl))
-            {
-                send("DOWNLOAD_TEACHER", 8, 0, 1, 0, initialEst.TotalSeconds, "Downloading Teacher AI (" + spec.TeacherGgufFile + ")...");
-                if (!LlamaEngine.DownloadGgufFile(spec.TeacherGgufUrl, spec.TeacherGgufFile,
-                    delegate(int p, string m) { if (p % 10 == 0 || p == 100) send("DOWNLOAD_TEACHER", 8 + (p / 10), 0, 1, 0, initialEst.TotalSeconds, m); }))
-                {
-                    return false;
-                }
-            }
-            else
-            {
-                send("PREP", 15, 0, 1, 0, initialEst.TotalSeconds, "[SKIPPED] Teacher AI already cached: " + spec.TeacherGgufFile);
             }
 
             string studentGgufPath = Path.Combine(LlamaEngine.GgufDir, spec.BaseGgufFile);
@@ -596,139 +636,173 @@ namespace ACTU
                 }
             }
 
-            // STAGE 2: Scrape extra quick web topics/URLs/local folders
-            send("RESEARCH", 24, 0, 1, 0, initialEst.TotalSeconds, "[2/4] Scraping web topics, URLs & local knowledge for Teacher AI...");
-            StringBuilder corpus = new StringBuilder();
-            if (!string.IsNullOrEmpty(spec.WebTopics))
+            if (savedPairs < 2)
             {
-                string[] topics = spec.WebTopics.Split(',');
-                for (int i = 0; i < topics.Length; i++)
+                string teacherPath = Path.Combine(LlamaEngine.GgufDir, spec.TeacherGgufFile);
+                if (!File.Exists(teacherPath) && !string.IsNullOrEmpty(spec.TeacherGgufUrl))
                 {
-                    string t = topics[i].Trim();
-                    if (string.IsNullOrEmpty(t)) continue;
-                    send("RESEARCH", 26, 0, 1, 0, initialEst.TotalSeconds, "  Scraping web: " + t);
-                    corpus.AppendLine("=== TOPIC: " + t + " ===\n" + ToolsAndMemory.WebSearch(t, 5));
-                }
-            }
-            if (!string.IsNullOrEmpty(spec.CustomUrls))
-            {
-                string[] urls = spec.CustomUrls.Split(new char[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
-                for (int i = 0; i < urls.Length; i++)
-                {
-                    string u = urls[i].Trim();
-                    if (string.IsNullOrEmpty(u)) continue;
-                    send("RESEARCH", 28, 0, 1, 0, initialEst.TotalSeconds, "  Fetching URL: " + u);
-                    corpus.AppendLine("=== URL: " + u + " ===\n" + ToolsAndMemory.FetchUrl(u, 2400));
-                }
-            }
-            if (!string.IsNullOrEmpty(spec.LocalKnowledgePath))
-            {
-                send("RESEARCH", 30, 0, 1, 0, initialEst.TotalSeconds, "  Reading local knowledge: " + spec.LocalKnowledgePath);
-                corpus.AppendLine(ReadLocalCorpus(spec.LocalKnowledgePath, 5000));
-            }
-            string corpusStr = corpus.ToString();
-            spec.BakedKnowledge = corpusStr.Length > 2400 ? corpusStr.Substring(0, 2400) : corpusStr;
-            if (corpusStr.Length > 80) ToolsAndMemory.AddKnowledge(safeName + "_Brain", "", "distilled_corpus", corpusStr);
-
-            // STAGE 2b: Build Curriculum in strict priority order:
-            //   1) 18 Fluent English + the_decrypter Identity Anchors FIRST
-            //   2) Teacher AI Distilled Q&A Pairs SECOND
-            //   3) Verified Scraped Knowledge Research Pairs THIRD
-            send("TEACHER_DISTILL", 32, 0, spec.DatasetSamples, 0, initialEst.TeacherSeconds + initialEst.TrainSeconds + initialEst.ConvertSeconds,
-                "[2/4] Booting Teacher AI (" + spec.TeacherGgufFile + ") to teach & generate " + spec.DatasetSamples + " training examples...");
-
-            List<Dictionary<string, string>> dataset = new List<Dictionary<string, string>>();
-            AddEnglishIdentityAnchors(dataset, spec, hp);
-
-            bool teacherUp = LlamaEngine.StartModel(teacherPath, "", 4096, spec.GpuLayers,
-                delegate(string m) { send("TEACHER_DISTILL", 34, 0, spec.DatasetSamples, 0, initialEst.TotalSeconds, m); });
-
-            if (teacherUp)
-            {
-                Stopwatch distillWatch = Stopwatch.StartNew();
-                int targetGen = Math.Max(10, spec.DatasetSamples);
-                for (int i = 1; i <= targetGen && !CancelTrainRequested; i++)
-                {
-                    string slice = "";
-                    if (corpusStr.Length > 0)
+                    send("DOWNLOAD_TEACHER", 8, 0, 1, 0, initialEst.TotalSeconds, "Downloading Teacher AI (" + spec.TeacherGgufFile + ")...");
+                    if (!LlamaEngine.DownloadGgufFile(spec.TeacherGgufUrl, spec.TeacherGgufFile,
+                        delegate(int p, string m) { if (p % 10 == 0 || p == 100) send("DOWNLOAD_TEACHER", 8 + (p / 10), 0, 1, 0, initialEst.TotalSeconds, m); }))
                     {
-                        int off = ((i - 1) * 600) % Math.Max(1, corpusStr.Length);
-                        slice = corpusStr.Substring(off, Math.Min(900, corpusStr.Length - off));
+                        return false;
                     }
+                }
+                else
+                {
+                    send("PREP", 15, 0, 1, 0, initialEst.TotalSeconds, "[SKIPPED] Teacher AI already cached: " + spec.TeacherGgufFile);
+                }
 
-                    string teacherPrompt =
-                        "You are a Teacher AI training a brand-new Student AI named '" + spec.Name + "'.\n" +
-                        "Student Purpose: " + spec.Purpose + "\n" +
-                        "Student Alignment: " + spec.Alignment + " | Tone: " + spec.Tone + " | Verbosity: " + spec.Verbosity + " | Format: " + spec.FormatStyle + "\n" +
-                        "Student MUST Excel At: " + spec.GoodAt + "\n" +
-                        "Student MUST Strictly Avoid: " + spec.BadAt + "\n" +
-                        "Generate 1 unique, high-value training example (#" + i + ") showing a realistic user prompt and the ideal response in '" + spec.Name + "'s exact voice.\n" +
-                        (string.IsNullOrEmpty(slice) ? "" : "Incorporate this researched knowledge:\n" + slice + "\n") +
-                        "Write in clear, natural, fluent ENGLISH only. Output STRICTLY in this format:\nQ: <user prompt>\nA: <student response>";
-
-                    try
+                // STAGE 2: Scrape extra quick web topics/URLs/local folders
+                send("RESEARCH", 24, 0, 1, 0, initialEst.TotalSeconds, "[2/4] Scraping web topics, URLs & local knowledge for Teacher AI...");
+                StringBuilder corpus = new StringBuilder();
+                if (!string.IsNullOrEmpty(spec.WebTopics))
+                {
+                    string[] topics = spec.WebTopics.Split(',');
+                    for (int i = 0; i < topics.Length; i++)
                     {
-                        Dictionary<string, object> r = LlamaEngine.ChatCompletion(
-                            new List<Dictionary<string, string>> { new Dictionary<string, string> { { "role", "user" }, { "content", teacherPrompt } } },
-                            0.8, 0.92, 40, 0.05, 1.12, 340, -1);
-                        string txt = r.ContainsKey("reply") ? r["reply"].ToString() : "";
-                        Match m = Regex.Match(txt, @"Q:\s*(.+?)\s*A:\s*(.+?)$", RegexOptions.Singleline);
-                        if (m.Success)
+                        string t = topics[i].Trim();
+                        if (string.IsNullOrEmpty(t)) continue;
+                        send("RESEARCH", 26, 0, 1, 0, initialEst.TotalSeconds, "  Scraping web: " + t);
+                        corpus.AppendLine("=== TOPIC: " + t + " ===\n" + ToolsAndMemory.WebSearch(t, 5));
+                    }
+                }
+                if (!string.IsNullOrEmpty(spec.CustomUrls))
+                {
+                    string[] urls = spec.CustomUrls.Split(new char[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+                    for (int i = 0; i < urls.Length; i++)
+                    {
+                        string u = urls[i].Trim();
+                        if (string.IsNullOrEmpty(u)) continue;
+                        send("RESEARCH", 28, 0, 1, 0, initialEst.TotalSeconds, "  Fetching URL: " + u);
+                        corpus.AppendLine("=== URL: " + u + " ===\n" + ToolsAndMemory.FetchUrl(u, 2400));
+                    }
+                }
+                if (!string.IsNullOrEmpty(spec.LocalKnowledgePath))
+                {
+                    send("RESEARCH", 30, 0, 1, 0, initialEst.TotalSeconds, "  Reading local knowledge: " + spec.LocalKnowledgePath);
+                    corpus.AppendLine(ReadLocalCorpus(spec.LocalKnowledgePath, 5000));
+                }
+                string corpusStr = corpus.ToString();
+                spec.BakedKnowledge = corpusStr.Length > 2400 ? corpusStr.Substring(0, 2400) : corpusStr;
+                if (corpusStr.Length > 80) ToolsAndMemory.AddKnowledge(safeName + "_Brain", "", "distilled_corpus", corpusStr);
+
+                // STAGE 2b: Build Curriculum in strict priority order:
+                //   1) 18 Fluent English + the_decrypter Identity Anchors FIRST
+                //   2) Teacher AI Distilled Q&A Pairs SECOND
+                //   3) Verified Scraped Knowledge Research Pairs THIRD
+                send("TEACHER_DISTILL", 32, 0, spec.DatasetSamples, 0, initialEst.TeacherSeconds + initialEst.TrainSeconds + initialEst.ConvertSeconds,
+                    "[2/4] Booting Teacher AI (" + spec.TeacherGgufFile + ") to teach & generate " + spec.DatasetSamples + " training examples...");
+
+                List<Dictionary<string, string>> dataset = new List<Dictionary<string, string>>();
+                AddEnglishIdentityAnchors(dataset, spec, hp);
+
+                if (CancelTrainRequested) return false;
+                bool teacherUp = LlamaEngine.StartModel(teacherPath, "", 4096, spec.GpuLayers,
+                    delegate(string m) { send("TEACHER_DISTILL", 34, 0, spec.DatasetSamples, 0, initialEst.TotalSeconds, m); });
+
+                if (!teacherUp)
+                {
+                    LlamaEngine.StopServer();
+                    send("ERROR", 0, 0, 1, 0, 0, "[ERROR] The teacher could not start. Check the llama.cpp log above.");
+                    return false;
+                }
+
+                int anchorCount = dataset.Count;
+                try
+                {
+                    Stopwatch distillWatch = Stopwatch.StartNew();
+                    int targetGen = Math.Max(10, spec.DatasetSamples);
+                    for (int i = 1; i <= targetGen && !CancelTrainRequested; i++)
+                    {
+                        string slice = "";
+                        if (corpusStr.Length > 0)
+                        {
+                            int off = ((i - 1) * 600) % Math.Max(1, corpusStr.Length);
+                            slice = corpusStr.Substring(off, Math.Min(900, corpusStr.Length - off));
+                        }
+
+                        string teacherPrompt =
+                            "You are a Teacher AI training a brand-new Student AI named '" + spec.Name + "'.\n" +
+                            "Student Purpose: " + spec.Purpose + "\n" +
+                            "Student Alignment: " + spec.Alignment + " | Tone: " + spec.Tone + " | Verbosity: " + spec.Verbosity + " | Format: " + spec.FormatStyle + "\n" +
+                            "Student MUST Excel At: " + spec.GoodAt + "\n" +
+                            "Student MUST Strictly Avoid: " + spec.BadAt + "\n" +
+                            "Generate 1 unique, high-value training example (#" + i + ") showing a realistic user prompt and the ideal response in '" + spec.Name + "'s exact voice.\n" +
+                            (string.IsNullOrEmpty(slice) ? "" : "Incorporate this researched knowledge:\n" + slice + "\n") +
+                            "Write in clear, natural, fluent ENGLISH only. Output STRICTLY in this format:\nQ: <user prompt>\nA: <student response>";
+
+                        try
+                        {
+                            Dictionary<string, object> r = LlamaEngine.ChatCompletion(
+                                new List<Dictionary<string, string>> { new Dictionary<string, string> { { "role", "user" }, { "content", teacherPrompt } } },
+                                0.8, 0.92, 40, 0.05, 1.12, 340, -1);
+                            string txt = r.ContainsKey("reply") ? r["reply"].ToString() : "";
+                            Match m = Regex.Match(txt, @"Q:\s*(.+?)\s*A:\s*(.+?)$", RegexOptions.Singleline);
+                            if (m.Success)
+                            {
+                                dataset.Add(new Dictionary<string, string>
+                                {
+                                    { "instruction", m.Groups[1].Value.Trim() },
+                                    { "output", m.Groups[2].Value.Trim() }
+                                });
+                            }
+                        }
+                        catch { }
+
+                        double secPerPair = distillWatch.Elapsed.TotalSeconds / Math.Max(1, i);
+                        int remDistill = (int)(secPerPair * (targetGen - i));
+                        int totalRem = remDistill + initialEst.TrainSeconds + initialEst.ConvertSeconds;
+                        int pct = 35 + (int)((i / (double)targetGen) * 20.0);
+                        send("TEACHER_DISTILL", pct, i, targetGen, 0, totalRem,
+                            "Teacher distilled pair " + i + "/" + targetGen + " (" + dataset.Count + " anchor+teacher pairs | " + secPerPair.ToString("F1", CultureInfo.InvariantCulture) + "s/pair)");
+                    }
+                }
+
+                finally
+                {
+                    LlamaEngine.StopServer();
+                }
+                if (CancelTrainRequested) return false;
+                if (dataset.Count == anchorCount)
+                {
+                    send("ERROR", 0, 0, 1, 0, 0, "[ERROR] The teacher did not return any usable training examples.");
+                    return false;
+                }
+
+                // Merge verified autonomous research pairs AFTER identity & teacher anchors
+                if (spec.IncludeVerifiedResearch)
+                {
+                    List<Dictionary<string, string>> verifiedPairs = ResearchEngine.LoadVerifiedTrainingPairs();
+                    if (verifiedPairs.Count > 0)
+                    {
+                        send("RESEARCH", 57, 0, 1, 0, initialEst.TrainSeconds + initialEst.ConvertSeconds,
+                            "  Merging " + verifiedPairs.Count + " fact-checked Autonomous Research Q&A pairs into training curriculum!");
+                        for (int vi = 0; vi < verifiedPairs.Count; vi++)
                         {
                             dataset.Add(new Dictionary<string, string>
                             {
-                                { "instruction", m.Groups[1].Value.Trim() },
-                                { "output", m.Groups[2].Value.Trim() }
+                                { "instruction", verifiedPairs[vi]["instruction"] },
+                                { "output", verifiedPairs[vi]["output"] }
                             });
                         }
                     }
-                    catch { }
-
-                    double secPerPair = distillWatch.Elapsed.TotalSeconds / Math.Max(1, i);
-                    int remDistill = (int)(secPerPair * (targetGen - i));
-                    int totalRem = remDistill + initialEst.TrainSeconds + initialEst.ConvertSeconds;
-                    int pct = 35 + (int)((i / (double)targetGen) * 20.0);
-                    send("TEACHER_DISTILL", pct, i, targetGen, 0, totalRem,
-                        "Teacher distilled pair " + i + "/" + targetGen + " (" + dataset.Count + " anchor+teacher pairs | " + secPerPair.ToString("F1", CultureInfo.InvariantCulture) + "s/pair)");
                 }
+
+                // Write curriculum.jsonl
+                StringBuilder jsonl = new StringBuilder();
+                for (int i = 0; i < dataset.Count; i++) jsonl.AppendLine(ser.Serialize(dataset[i]));
+                File.Delete(resumePath);
+                WriteTrainingFile(dsPath, jsonl.ToString());
+                WriteTrainingFile(resumePath, ser.Serialize(new Dictionary<string, string> {
+                    { "settings", curriculumKey }, { "knowledge", spec.BakedKnowledge }
+                }));
+                spec.CurriculumPairCount = dataset.Count;
             }
-
-            // Free 100% of GPU VRAM before PyTorch neural training
-            send("FREE_VRAM", 56, 0, 1, 0, initialEst.TrainSeconds + initialEst.ConvertSeconds,
-                "Stopping Teacher AI to free 100% of GPU VRAM for neural weight training...");
-            LlamaEngine.StopServer();
-
-            // Merge verified autonomous research pairs AFTER identity & teacher anchors
-            if (spec.IncludeVerifiedResearch)
-            {
-                List<Dictionary<string, string>> verifiedPairs = ResearchEngine.LoadVerifiedTrainingPairs();
-                if (verifiedPairs.Count > 0)
-                {
-                    send("RESEARCH", 57, 0, 1, 0, initialEst.TrainSeconds + initialEst.ConvertSeconds,
-                        "  Merging " + verifiedPairs.Count + " fact-checked Autonomous Research Q&A pairs into training curriculum!");
-                    for (int vi = 0; vi < verifiedPairs.Count; vi++)
-                    {
-                        dataset.Add(new Dictionary<string, string>
-                        {
-                            { "instruction", verifiedPairs[vi]["instruction"] },
-                            { "output", verifiedPairs[vi]["output"] }
-                        });
-                    }
-                }
-            }
-
-            // Write curriculum.jsonl
-            string dsPath = Path.Combine(agentDir, "curriculum.jsonl");
-            JavaScriptSerializer ser = new JavaScriptSerializer();
-            StringBuilder jsonl = new StringBuilder();
-            for (int i = 0; i < dataset.Count; i++) jsonl.AppendLine(ser.Serialize(dataset[i]));
-            File.WriteAllText(dsPath, jsonl.ToString(), new UTF8Encoding(false));
-            spec.CurriculumPairCount = dataset.Count;
 
             if (CancelTrainRequested) return false;
 
             // STAGE 3: Real PyTorch neural weight training and GGUF export
-            string sysCompact = BuildCompactSystemPrompt(spec, hp).Replace("\"", "'").Replace("\r", " ").Replace("\n", " ");
             string pyArgs =
                 "\"" + trainScript + "\" " +
                 "--mode " + mode + " " +
@@ -738,12 +812,12 @@ namespace ACTU
                 "--output-dir \"" + agentDir + "\" " +
                 "--system-prompt \"" + sysCompact + "\" " +
                 "--epochs " + spec.TrainingEpochs + " " +
-                "--max-steps " + spec.MaxSteps + " " +
-                "--lora-r " + spec.LoraRank + " " +
-                "--lora-alpha " + spec.LoraAlpha + " " +
-                "--learning-rate " + spec.LearningRate.ToString(CultureInfo.InvariantCulture) + " " +
-                "--max-seq-len " + spec.MaxSeqLen + " " +
-                "--target-modules " + (string.IsNullOrEmpty(spec.LoraTargetModules) ? "all" : spec.LoraTargetModules);
+                "--max-steps " + spec.MaxSteps + tuningArgs;
+            if (mode == "qlora")
+            {
+                pyArgs += " --prepared-model \"" + preparedModel + "\"";
+                if (expectCuda) pyArgs += " --expect-cuda --backend " + backend;
+            }
 
             send("TRAINING_WEIGHTS", 62, 0, initialEst.PlannedSteps, 0, initialEst.TrainSeconds + initialEst.ConvertSeconds,
                 "[3/4] Launching REAL neural backpropagation (" + spec.TrainingMode.ToUpperInvariant() + ")...");
@@ -821,12 +895,46 @@ namespace ACTU
             spec.FinalTrainingLoss = lastLoss;
             spec.TrainedSteps = lastStep;
             SaveAgent(spec);
+            try { File.Delete(resumePath); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
 
             totalWatch.Stop();
             send("DONE", 100, lastStep, Math.Max(1, lastStep), lastLoss, 0,
                 "[4/4] COMPLETE! Real neural weights trained in " + Theme.FormatSeconds((int)totalWatch.Elapsed.TotalSeconds) +
                 " (Final Loss: " + lastLoss.ToString("F4", CultureInfo.InvariantCulture) + "). Open 03 WORKBENCH to talk to " + spec.Name + "!");
             return true;
+        }
+
+        private static int CountCurriculumPairs(string path, JavaScriptSerializer serializer)
+        {
+            if (!File.Exists(path)) return 0;
+            int count = 0;
+            try
+            {
+                foreach (string line in File.ReadLines(path))
+                {
+                    if (string.IsNullOrWhiteSpace(line)) continue;
+                    Dictionary<string, string> row = serializer.Deserialize<Dictionary<string, string>>(line);
+                    string question, answer;
+                    if (row == null || !row.TryGetValue("instruction", out question) || !row.TryGetValue("output", out answer) ||
+                        string.IsNullOrWhiteSpace(question) || string.IsNullOrWhiteSpace(answer))
+                        return 0;
+                    count++;
+                }
+            }
+            catch (IOException) { return 0; }
+            catch (ArgumentException) { return 0; }
+            catch (InvalidOperationException) { return 0; }
+            return count;
+        }
+
+        private static void WriteTrainingFile(string path, string content)
+        {
+            string pending = path + ".part";
+            File.WriteAllText(pending, content, new UTF8Encoding(false));
+            if (File.Exists(path)) File.Replace(pending, path, null);
+            else File.Move(pending, path);
         }
 
         private static void AddEnglishIdentityAnchors(List<Dictionary<string, string>> dataset, ChildAiSpec spec, HardwareProfile hp)
