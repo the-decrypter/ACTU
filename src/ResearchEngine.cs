@@ -259,6 +259,10 @@ namespace ACTU
             }
         }
 
+        public static string PublicDatasetPath { get { return Path.Combine(ResearchDir, "public_training.jsonl"); } }
+        private static readonly JsonlTally PublicTally = new JsonlTally();
+        private static long _publicPairs = -1;
+        public static long PublicPairs { get { return Interlocked.Read(ref _publicPairs); } }
         private static readonly JsonlTally SavedTally = new JsonlTally();
         private static readonly JsonlTally PendingTally = new JsonlTally();
         private static readonly JsonlTally InflightTally = new JsonlTally();
@@ -272,6 +276,7 @@ namespace ACTU
             {
                 try
                 {
+                    Interlocked.Exchange(ref _publicPairs, PublicTally.Read(PublicDatasetPath));
                     Interlocked.Exchange(ref _savedPairs, SavedTally.Read(VerifiedDatasetPath));
                     Interlocked.Exchange(ref _queuedDocs, PendingTally.Read(PendingVerifyPath) + InflightTally.Read(VerificationBatchPath));
                 }
@@ -663,6 +668,52 @@ namespace ACTU
                 finally { IsRunning = false; IsPaused = false; SaveFeedToDiskThrottled(true); }
             }));
             th.IsBackground = true; th.Start();
+        }
+
+        public static void StartPublicDataset(string outputArg, string args, bool needsArrow)
+        {
+            if (IsRunning) return;
+            IsRunning = true;
+            StopRequested = false;
+            IsPaused = false;
+            CurrentPhase = "PUBLIC_DATASET";
+            CurrentActivity = "Preparing public dataset download...";
+            Thread worker = new Thread(delegate()
+            {
+                try
+                {
+                    string python = ForgeEngine.GetTrainerPythonExe();
+                    if (string.IsNullOrEmpty(python)) throw new InvalidOperationException("Set up the ACTU trainer in Hardware first.");
+                    string script = Path.Combine(ForgeEngine.TrainerDir, "public_curriculum.py");
+                    string check = needsArrow ? "import huggingface_hub, pyarrow" : "import huggingface_hub";
+                    string ready = HardwareEngine.RunProcessCapture(python, "-c \"" + check + "; print('ready')\"", 15000).Trim();
+                    Action<string> log = delegate(string line) { CurrentActivity = line.Trim(); };
+                    Action<Process> started = delegate(Process p) { ActiveMachProc = p; if (StopRequested) p.Kill(); };
+                    if (!StopRequested && ready != "ready")
+                    {
+                        string packages = needsArrow ? " huggingface-hub pyarrow" : " huggingface-hub";
+                        if (HardwareEngine.RunProcessStreamingCancellable(python, "-m pip install" + packages, log, started) != 0 && !StopRequested)
+                            throw new InvalidOperationException("Could not prepare public dataset packages.");
+                    }
+                    if (!StopRequested)
+                    {
+                        int result = HardwareEngine.RunProcessStreamingCancellable(python,
+                            "\"" + script + "\" --output " + outputArg + args, log, started);
+                        if (result != 0 && !StopRequested) CurrentActivity = "Public dataset import failed. " + CurrentActivity;
+                    }
+                }
+                catch (Exception ex) { CurrentActivity = "Public dataset import failed. " + ex.Message; }
+                finally
+                {
+                    ActiveMachProc = null;
+                    lock (SavedTally) { PublicTally.Reset(); }
+                    RefreshCorpusCounts();
+                    if (StopRequested) CurrentActivity = "Public dataset import stopped.";
+                    CurrentPhase = "DONE"; IsRunning = false;
+                }
+            });
+            worker.IsBackground = true;
+            worker.Start();
         }
 
         public static void StartTimedScrape(

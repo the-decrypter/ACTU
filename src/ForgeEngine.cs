@@ -50,6 +50,17 @@ namespace ACTU
 
         public string LoraAdapterPath = "";
         public string ScratchCheckpointPath = "";
+        public string ScratchGgufPath = "";
+        public bool UseTeacherExamples = true;
+        public bool UsePublicCurriculum = true;
+        public int CurriculumLimit = 10000;
+        public int ScratchWidth = 256;
+        public int ScratchLayers = 6;
+        public int ScratchContext = 384;
+        public int ScratchVocab = 4096;
+        public int ScratchBatch = 8;
+        public int ScratchEnglishSteps = 200;
+        public double ScratchLearningRate = 0.0006;
         public double FinalTrainingLoss = 0.0;
         public int TrainedSteps = 0;
         public int CurriculumPairCount = 0;
@@ -262,7 +273,7 @@ namespace ACTU
             }
 
             double secPerTeacherPair = hasCuda ? 3.2 : 12.0;
-            est.TeacherSeconds = (int)Math.Round(Math.Max(10, spec.DatasetSamples) * secPerTeacherPair) + 15;
+            est.TeacherSeconds = spec.TrainingMode == "scratch" && !spec.UseTeacherExamples ? 0 : (int)Math.Round(Math.Max(10, spec.DatasetSamples) * secPerTeacherPair) + 15;
 
             int rawSteps = Math.Max(1, (int)Math.Ceiling((spec.DatasetSamples * spec.TrainingEpochs) / 2.0));
             est.PlannedSteps = spec.TrainingMode == "scratch"
@@ -400,7 +411,7 @@ namespace ACTU
             {
                 if (mode == "scratch")
                 {
-                    if (HardwareEngine.RunProcessStreaming(venvPy, "-m pip --isolated install tokenizers==0.22.2", log) != 0)
+                    if (HardwareEngine.RunProcessStreaming(venvPy, "-m pip --isolated install tokenizers==0.22.2 transformers==4.57.6 gguf==0.18.0", log) != 0)
                         return false;
                 }
                 else
@@ -591,7 +602,7 @@ namespace ACTU
             string sysCompact = BuildCompactSystemPrompt(spec, hp).Replace("\"", "'").Replace("\r", " ").Replace("\n", " ");
             string curriculumKey = ser.Serialize(new object[] {
                 spec.Name, spec.Creator, sysCompact, spec.TeacherGgufFile, spec.DatasetSamples,
-                spec.WebTopics, spec.CustomUrls, spec.LocalKnowledgePath, spec.IncludeVerifiedResearch
+                spec.WebTopics, spec.CustomUrls, spec.LocalKnowledgePath, spec.IncludeVerifiedResearch, spec.UseTeacherExamples
             });
             Dictionary<string, string> resume = null;
             if (File.Exists(resumePath))
@@ -659,9 +670,20 @@ namespace ACTU
                 }
             }
 
+            if (mode == "scratch" && !spec.UseTeacherExamples && savedPairs < 2)
+            {
+                var standalone = new List<Dictionary<string, string>>();
+                AddEnglishIdentityAnchors(standalone, spec, hp);
+                var jsonl = new StringBuilder();
+                foreach (var row in standalone) jsonl.AppendLine(ser.Serialize(row));
+                WriteTrainingFile(dsPath, jsonl.ToString());
+                savedPairs = spec.CurriculumPairCount = standalone.Count;
+                send("RESEARCH", 24, 0, 1, 0, initialEst.TotalSeconds, "Using English seed examples and selected saved datasets without a teacher model.");
+            }
+
             // STAGE 1: Ensure llama.cpp + Teacher GGUF + Student Base GGUF
             send("PREP", 5, 0, 1, 0, initialEst.TotalSeconds, "[1/4] Verifying local Teacher AI engine & base GGUF files...");
-            if (string.IsNullOrEmpty(LlamaEngine.FindLlamaServerExe()))
+            if ((mode == "qlora" || savedPairs < 2) && string.IsNullOrEmpty(LlamaEngine.FindLlamaServerExe()))
             {
                 LlamaEngine.InstallOrUpdateEngine(hp.RecommendedBackend, false,
                     delegate(string m) { send("PREP", 7, 0, 1, 0, initialEst.TotalSeconds, m); });
@@ -857,8 +879,18 @@ namespace ACTU
                 "--system-prompt \"" + sysCompact + "\" " +
                 "--epochs " + spec.TrainingEpochs + " " +
                 "--max-steps " + spec.MaxSteps + tuningArgs;
-            if (mode == "scratch" && spec.IncludeVerifiedResearch && savedPairs >= 2)
-                pyArgs += " --research-dataset \"" + ResearchEngine.VerifiedDatasetPath + "\"";
+            pyArgs += " --curriculum-limit " + spec.CurriculumLimit;
+            if (spec.UsePublicCurriculum && File.Exists(ResearchEngine.PublicDatasetPath))
+                pyArgs += " --public-dataset \"" + ResearchEngine.PublicDatasetPath + "\"";
+            if (mode == "scratch")
+            {
+                if (spec.IncludeVerifiedResearch && savedPairs >= 2)
+                    pyArgs += " --research-dataset \"" + ResearchEngine.VerifiedDatasetPath + "\"";
+                pyArgs += " --scratch-width " + spec.ScratchWidth + " --scratch-layers " + spec.ScratchLayers
+                    + " --scratch-context " + spec.ScratchContext + " --scratch-vocab " + spec.ScratchVocab
+                    + " --scratch-batch " + spec.ScratchBatch + " --scratch-english-steps " + spec.ScratchEnglishSteps
+                    + " --scratch-lr " + spec.ScratchLearningRate.ToString(CultureInfo.InvariantCulture);
+            }
             if (mode == "qlora")
             {
                 pyArgs += " --prepared-model \"" + preparedModel + "\"";
@@ -870,6 +902,7 @@ namespace ACTU
 
             string foundLoraGguf = "";
             string foundScratchPt = "";
+            string foundScratchGguf = "";
             double lastLoss = 0.0;
             int lastStep = 0;
 
@@ -909,6 +942,11 @@ namespace ACTU
                     foundLoraGguf = line.Substring("LORA_GGUF_OUTPUT=".Length).Trim();
                     send("EXPORT", 98, lastStep, Math.Max(1, lastStep), lastLoss, 5, "Trained GGUF weights: " + foundLoraGguf);
                 }
+                else if (line.StartsWith("SCRATCH_GGUF_OUTPUT="))
+                {
+                    foundScratchGguf = line.Substring("SCRATCH_GGUF_OUTPUT=".Length).Trim();
+                    send("EXPORT", 98, lastStep, Math.Max(1, lastStep), lastLoss, 5, "Standalone GGUF: " + foundScratchGguf);
+                }
                 else if (line.StartsWith("SCRATCH_PT_OUTPUT="))
                 {
                     foundScratchPt = line.Substring("SCRATCH_PT_OUTPUT=".Length).Trim();
@@ -938,6 +976,7 @@ namespace ACTU
 
             spec.LoraAdapterPath = foundLoraGguf;
             spec.ScratchCheckpointPath = foundScratchPt;
+            spec.ScratchGgufPath = foundScratchGguf;
             spec.FinalTrainingLoss = lastLoss;
             spec.TrainedSteps = lastStep;
             SaveAgent(spec);

@@ -78,3 +78,32 @@ the checkpoint with the best held-out answer loss. Workbench can show indexed
 scraper sources and withhold generated answers when the held-out score is poor.
 Collecting new sources updates the index when those sources are verified; train
 again to incorporate them into student weights.
+
+## ACTU 5.9 training workflow
+
+1. Open **02 Knowledge Scraper** and choose **Public training datasets (no login)**.
+   Leave topics blank for a general mix, or filter for topics and exact Rosetta
+   language names. Each import adds unique examples to the public corpus.
+2. In **01 Train New AI**, expand **Training data and custom architecture settings**.
+   To build a standalone model with no pretrained weights, choose **Custom
+   random-weight AI**. Keep public training pairs enabled. Turn teacher examples
+   off to use public and local data alone; English warmup uses the curriculum
+   and runs before instruction training.
+3. Set the curriculum limit, width, layers, context, vocabulary, batch size,
+   English warmup and learning rate. Start with a smaller profile to verify the
+   workflow before scaling the training run. The held-out checkpoint score
+   measures loss on the chosen examples and does not establish real-world fluency.
+4. Select the trained model in **03 Workbench** and choose **Export selected model
+   for Ollama**. The folder contains a Modelfile and the standalone GGUF, or the
+   matching base and adapter for a QLoRA model. The included Import.txt has
+   the local Ollama commands.
+
+Public training pairs have separate provenance from AI-verified web passages.
+Sources are [CodeAlpaca](https://huggingface.co/datasets/HuggingFaceH4/CodeAlpaca_20K),
+[Databricks Dolly](https://huggingface.co/datasets/databricks/databricks-dolly-15k),
+and [Rosetta Code](https://huggingface.co/datasets/christopher/rosetta-code).
+Review their source and license fields when reusing or sharing the data.
+
+**Settings & Updates** controls the single launch-time check and the default
+public download size. Manual release checks and user-approved installation are
+available in the same panel.

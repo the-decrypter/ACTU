@@ -148,13 +148,6 @@ namespace ACTU
             DockPanel.SetDock(hdr, Dock.Top);
             root.Children.Add(hdr);
 
-            Button stackMiner = WpfTheme.Btn("Build coding dataset", null);
-            stackMiner.HorizontalAlignment = HorizontalAlignment.Left;
-            stackMiner.Margin = new Thickness(0, 0, 0, 8);
-            stackMiner.Click += delegate { OpenStackMiner(); };
-            DockPanel.SetDock(stackMiner, Dock.Top);
-            root.Children.Add(stackMiner);
-
             dsAddQ = new TextBox();
             dsAddA = new TextBox();
             Button addPairB = WpfTheme.Btn("+ Add Pair", "OkBtn"); addPairB.VerticalAlignment = VerticalAlignment.Bottom; addPairB.Margin = new Thickness(0, 0, 0, 8);
@@ -205,147 +198,7 @@ namespace ACTU
             RegisterModule("04", root);
         }
 
-        private void OpenStackMiner()
-        {
-            string python = ForgeEngine.GetTrainerPythonExe();
-            if (string.IsNullOrEmpty(python))
-            {
-                MessageBox.Show("Set up the Python trainer in Hardware before mining The Stack v2.");
-                return;
-            }
-
-            StackPanel panel = new StackPanel { Margin = new Thickness(16) };
-            Window dialog = new Window
-            {
-                Owner = this, Title = "Build coding dataset", Width = 590,
-                SizeToContent = SizeToContent.Height, WindowStartupLocation = WindowStartupLocation.CenterOwner,
-                Content = panel
-            };
-            TextBox languages = new TextBox { Text = "Python,JavaScript,TypeScript,C-Sharp,PowerShell,SQL" };
-            TextBox topics = new TextBox();
-            TextBox count = new TextBox { Text = "240" };
-            panel.Children.Add(WpfTheme.Field("Languages (also supports Rust and Go)", languages));
-            panel.Children.Add(WpfTheme.Field("Topics or filenames (comma-separated, optional)", topics));
-            panel.Children.Add(WpfTheme.Field("Maximum code examples (2–1500)", count));
-
-            bool publicSource = true;
-            languages.IsEnabled = false;
-            string localPath = "";
-            Button localSource = WpfTheme.Btn("Choose local code folder (no AWS needed)", null);
-            Button useStack = WpfTheme.Btn("Use The Stack v2", null);
-            Button usePublic = WpfTheme.Btn("Public CodeAlpaca", null);
-            usePublic.IsEnabled = false;
-            StackPanel sourceButtons = new StackPanel { Orientation = Orientation.Horizontal };
-            sourceButtons.Children.Add(usePublic);
-            sourceButtons.Children.Add(localSource);
-            sourceButtons.Children.Add(useStack);
-            panel.Children.Add(sourceButtons);
-            string generalPath = "";
-            Button chooseGeneral = WpfTheme.Btn("Choose general-purpose JSONL (optional)", null);
-            chooseGeneral.Click += delegate
-            {
-                Microsoft.Win32.OpenFileDialog open = new Microsoft.Win32.OpenFileDialog { Filter = "Training examples (*.jsonl)|*.jsonl" };
-                if (open.ShowDialog(dialog) != true) return;
-                generalPath = open.FileName;
-                chooseGeneral.Content = "General examples: " + Path.GetFileName(generalPath);
-            };
-            panel.Children.Add(chooseGeneral);
-            TextBlock status = new TextBlock
-            {
-                Text = "Public CodeAlpaca coding examples require no login. Use optional topic filters to narrow the results.",
-                TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 8, 0, 8)
-            };
-            localSource.Click += delegate
-            {
-                string selected = PickFolder();
-                if (string.IsNullOrEmpty(selected)) return;
-                localPath = selected;
-                publicSource = false;
-                languages.IsEnabled = true;
-                usePublic.IsEnabled = true;
-                useStack.IsEnabled = true;
-                status.Text = "Local code folder: " + selected;
-            };
-            useStack.Click += delegate
-            {
-                localPath = "";
-                publicSource = false;
-                languages.IsEnabled = true;
-                usePublic.IsEnabled = true;
-                useStack.IsEnabled = false;
-                status.Text = "The Stack v2 requires both Hugging Face and Software Heritage S3 access.";
-            };
-            usePublic.Click += delegate
-            {
-                publicSource = true;
-                localPath = "";
-                languages.IsEnabled = false;
-                usePublic.IsEnabled = false;
-                useStack.IsEnabled = true;
-                status.Text = "Public CodeAlpaca coding examples require no login.";
-            };
-            panel.Children.Add(status);
-            Button start = WpfTheme.Btn("Save mined training JSONL", "PrimaryBtn");
-            panel.Children.Add(start);
-            bool running = false;
-            dialog.Closing += delegate(object sender, System.ComponentModel.CancelEventArgs e) { e.Cancel = running; };
-            start.Click += delegate
-            {
-                int limit;
-                if (!int.TryParse(count.Text, out limit) || limit < 2 || limit > 1500)
-                {
-                    status.Text = "Enter a maximum between 2 and 1500 examples.";
-                    return;
-                }
-                Microsoft.Win32.SaveFileDialog save = new Microsoft.Win32.SaveFileDialog
-                {
-                    Filter = "Training examples (*.jsonl)|*.jsonl", FileName = publicSource ? "codealpaca-coding.jsonl" : "coding-examples.jsonl"
-                };
-                if (save.ShowDialog(dialog) != true) return;
-                string script = Path.Combine(ForgeEngine.TrainerDir, "stack_v2_miner.py");
-                string args = QuoteStackArgument(script) + " --languages=" + QuoteStackArgument(languages.Text)
-                    + " --topics=" + QuoteStackArgument(topics.Text) + " --count " + limit
-                    + " --output " + QuoteStackArgument(save.FileName);
-                bool openDataset = publicSource;
-                if (openDataset) args += " --public";
-                bool local = !string.IsNullOrEmpty(localPath);
-                if (local) args += " --local-root " + QuoteStackArgument(localPath);
-                if (!string.IsNullOrEmpty(generalPath)) args += " --general " + QuoteStackArgument(generalPath);
-                running = true;
-                start.IsEnabled = false;
-                status.Text = "Checking dataset access…";
-                ThreadPool.QueueUserWorkItem(delegate
-                {
-                    string last = "";
-                    try
-                    {
-                        Action<string> log = delegate(string line)
-                        {
-                            last = line.Trim();
-                            string update = last;
-                            Ui(delegate { status.Text = update; });
-                        };
-                        string deps = local ? "ready" : HardwareEngine.RunProcessCapture(python,
-                            (openDataset ? "-c \"import pyarrow; print('ready')\"" : "-c \"import boto3, pyarrow; print('ready')\""), 15000).Trim();
-                        if (deps != "ready")
-                        {
-                            log("Installing optional Stack v2 libraries in the trainer environment…");
-                            int install = HardwareEngine.RunProcessStreamingCancellable(python,
-                                (openDataset ? "-m pip install \"pyarrow>=15,<26\"" : "-m pip install \"boto3>=1.34,<2\" \"pyarrow>=15,<26\""), log, null);
-                            if (install != 0) throw new InvalidOperationException("Stack v2 dependencies could not be installed. " + last);
-                        }
-                        int exit = HardwareEngine.RunProcessStreamingCancellable(python, args, log, null);
-                        if (exit == 0) last += "\nOpen the file in Train New AI > JSONL to train on these examples.";
-                        else if (string.IsNullOrEmpty(last)) last = "Stack v2 mining ended with code " + exit + ".";
-                    }
-                    catch (Exception ex) { last = ex.Message; }
-                    Ui(delegate { status.Text = last; running = false; start.IsEnabled = true; });
-                });
-            };
-            dialog.ShowDialog();
-        }
-
-        private static string QuoteStackArgument(string value)
+        private static string QuoteProcessArgument(string value)
         {
             string quote = ((char)34).ToString();
             string slash = ((char)92).ToString();
@@ -381,8 +234,8 @@ namespace ACTU
         private void RefreshDatasetCount()
         {
             long saved = ResearchEngine.SavedPairs;
-            dsCountLbl.Text = saved < 0 ? "Counting…" : "Showing " + Math.Min(DsRows.Count, saved).ToString("N0") + " of " + saved.ToString("N0");
-            NavDsBadge.Text = saved < 0 ? "…" : saved.ToString("N0");
+            dsCountLbl.Text = saved < 0 ? "Counting..." : "Showing " + Math.Min(DsRows.Count, saved).ToString("N0") + " of " + saved.ToString("N0");
+            NavDsBadge.Text = saved < 0 ? "..." : saved.ToString("N0");
         }
 
         private bool CanEditDataset()
@@ -1141,7 +994,6 @@ namespace ACTU
         // =============================================================
         // 11 GITHUB RELEASES AUTO-UPDATER
         // =============================================================
-        private DispatcherTimer ReleasePollTimer;
         private bool CheckingReleases;
         private DateTime NextReleaseCheckUtc;
 
@@ -1174,11 +1026,41 @@ namespace ACTU
             StackPanel top = new StackPanel();
             top.Children.Add(WpfTheme.SectionHeader("GitHub Releases Auto-Updater (Installed: ACTU v" + Theme.AppVersion + ")", null));
 
+            CheckBox launchCheck = new CheckBox { Content = "Check for updates on launch", IsChecked = UserSettings.CheckForUpdatesAtLaunch };
+            TextBox datasetDefault = new TextBox { Text = UserSettings.PublicDatasetLimit.ToString() };
+            Button saveSettings = WpfTheme.Btn("Save settings", null);
+            saveSettings.Click += delegate
+            {
+                int limit;
+                if (!int.TryParse(datasetDefault.Text, out limit) || limit < 1 || limit > 35000)
+                {
+                    MessageBox.Show("Choose a default public dataset limit between 1 and 35,000.");
+                    return;
+                }
+                UserSettings.CheckForUpdatesAtLaunch = launchCheck.IsChecked == true;
+                UserSettings.PublicDatasetLimit = limit;
+                try
+                {
+                    UserSettings.Save();
+                    rPublicDatasetLimit.Text = limit.ToString();
+                    upLogBox.AppendText("Settings saved.\r\n");
+                }
+                catch (Exception ex) { MessageBox.Show(ex.Message, "Could not save settings"); }
+            };
+            top.Children.Add(launchCheck);
+            top.Children.Add(WpfTheme.Field("Default public dataset size", datasetDefault));
+            top.Children.Add(saveSettings);
+
             DockPanel row = new DockPanel { Margin = new Thickness(0, 0, 0, 12) };
             upInstallBtn = WpfTheme.Btn("Download & Install Update", "OkBtn"); upInstallBtn.IsEnabled = false; upInstallBtn.Margin = new Thickness(6, 0, 0, 0);
             upInstallBtn.Click += new RoutedEventHandler(delegate(object s, RoutedEventArgs e)
             {
                 if (string.IsNullOrEmpty(PendingUpdateUrl)) return;
+                if (ForgeEngine.TrainRunning || ResearchEngine.IsRunning)
+                {
+                    upLogBox.AppendText("Stop training and scraping before installing an update.\r\n");
+                    return;
+                }
                 upLogBox.AppendText("Downloading ACTU-Setup.exe update...\r\n");
                 ThreadPool.QueueUserWorkItem(new WaitCallback(delegate(object st) { AutoUpdater.DownloadAndInstallUpdate(PendingUpdateUrl, null); }));
             });
@@ -1201,7 +1083,7 @@ namespace ACTU
             DockPanel.SetDock(top, Dock.Top);
             root.Children.Add(top);
 
-            upLogBox = WpfTheme.ConsoleBox(360); upLogBox.Text = "Configured for " + AutoUpdater.GetConfiguredRepo() + ". Automatically checks GitHub Releases on startup.";
+            upLogBox = WpfTheme.ConsoleBox(360); upLogBox.Text = "Configured for " + AutoUpdater.GetConfiguredRepo() + ". Automatic update checks run only at startup when enabled.";
             root.Children.Add(upLogBox);
             RegisterModule("11", root);
         }

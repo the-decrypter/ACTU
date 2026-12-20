@@ -45,7 +45,7 @@ namespace ACTU
         protected int LastResearchCount = -1;
         private DateTime NextCorpusRefreshUtc;
         private bool CorpusRefreshRunning;
-        private long LastSavedPairs = -2, LastQueuedDocs = -2;
+        private long LastSavedPairs = -2, LastQueuedDocs = -2, LastPublicPairs = -2;
         protected bool WasTraining = false;
         protected bool WasResearching = false;
 
@@ -54,6 +54,9 @@ namespace ACTU
         protected TextBox tLr, tTemp, tTopP, tTopK, tRPen, tNgl, tMaxTok, tSeed, tStops;
         protected ComboBox tMode, tTeacher, tStudent, tAlign, tTone, tVerb, tFmt, tReason, tRank, tCtx, tLoraMods, tPresetCombo;
         protected Slider tSamples, tEpochs, tSteps, sCode, sMath, sCre, sDep, sPush, sSkep, sHumor, sJargon, sRefusal;
+        private CheckBox tUseTeacher, tUsePublic;
+        private ComboBox tScratchWidth, tScratchLayers, tScratchContext, tScratchVocab, tScratchBatch, tScratchEnglish, tScratchLr;
+        private ComboBox tCurriculumLimit, tTrainSequence;
         protected CheckBox tReuseCurriculum, tIncRes, tCWeb, tCDisk, tCMem, tThinkTags;
         protected List<TraitChip> GoodChips = new List<TraitChip>();
         protected List<TraitChip> BadChips = new List<TraitChip>();
@@ -65,7 +68,9 @@ namespace ACTU
         // 02 LIVE RESEARCH Controls
         protected TextBox rDomain, rSeedUrls, rInjectTopic;
         protected ComboBox rTeacher, rFilter;
+        private readonly AppSettings UserSettings = AppSettings.Load();
         private ComboBox rCrawlerStrategy;
+        private TextBox rPublicDatasetLimit;
         protected Slider rMaxItemsSlider, rMinutes, rCapMb, rAccSlider, rWorkersSlider, rBandwidthSlider;
         protected ComboBox rModeCombo;
         protected CheckBox rAutoAcceptChk, rUnlimitedChk, rWorldModeChk, rEnglishOnlyChk, rBulkStreamsChk, rCommonCrawlChk, rFollowOutboundChk, rWeb, rWiki, rWikiRand, rSimpleWiki, rSo, rGh, rArxiv, rHn, rReddit, rDevTo, rWikibooks, rCrossref, rBooks, rWikt;
@@ -162,11 +167,7 @@ namespace ACTU
                 });
 
             }));
-            ReleasePollTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(15) };
-            ReleasePollTimer.Tick += delegate { CheckReleases(false); };
-            ReleasePollTimer.Start();
-            Closed += delegate { ReleasePollTimer.Stop(); };
-            CheckReleases(false);
+            if (UserSettings.CheckForUpdatesAtLaunch) CheckReleases(false);
         }
 
         protected void Ui(Action act)
@@ -359,7 +360,7 @@ namespace ACTU
             AddNavGroup(navStack, "System & Hardware");
             AddNavItem(navStack, "09", "Hardware", "Universal PC Specs & Skip-If-Installed Deps", "^9");
             AddNavItem(navStack, "10", "GPU Unlock", "Guided RTX / Ampere Tensor Unlock & USB", "RTX");
-            NavUpdBadge   = AddNavItem(navStack, "11", "Updates", "GitHub Releases Auto-Updater & Legacy Cleaner", "v" + Theme.AppVersion);
+            NavUpdBadge   = AddNavItem(navStack, "11", "Settings & Updates", "GitHub Releases Auto-Updater & Legacy Cleaner", "v" + Theme.AppVersion);
             AddNavGroup(navStack, "Pro Tools");
             NavApiBadge   = AddNavItem(navStack, "12", "Local API", "OpenAI-Compatible Local API Gateway", "OFF");
             AddNavItem(navStack, "13", "Agent Crew", "Multi-Agent Debate & Collaboration Studio", "CREW");
@@ -652,10 +653,11 @@ namespace ACTU
                     finally { Ui(delegate { CorpusRefreshRunning = false; NextCorpusRefreshUtc = DateTime.UtcNow.AddSeconds(10); }); }
                 });
             }
-            if (LastSavedPairs != ResearchEngine.SavedPairs || LastQueuedDocs != ResearchEngine.QueuedDocs)
+            if (LastSavedPairs != ResearchEngine.SavedPairs || LastQueuedDocs != ResearchEngine.QueuedDocs || LastPublicPairs != ResearchEngine.PublicPairs)
             {
                 LastSavedPairs = ResearchEngine.SavedPairs;
                 LastQueuedDocs = ResearchEngine.QueuedDocs;
+                LastPublicPairs = ResearchEngine.PublicPairs;
                 RefreshDatasetCount();
                 UpdateTrainingEstimate();
                 RefreshResearchFeedUi(false);
@@ -705,7 +707,7 @@ namespace ACTU
             tMode = new ComboBox();
             tMode.Items.Add("Fluent English Baseline + Real QLoRA Training (Recommended)");
             tMode.Items.Add("Micro English Baseline (SmolLM2-360M) Fast Fine-Tune (Fluent English)");
-            tMode.Items.Add("Random-weight student (no baseline, 256+ examples required)");
+            tMode.Items.Add("Custom random-weight AI (standalone GGUF, no baseline)");
             tMode.SelectedIndex = 0;
             tMode.SelectionChanged += new SelectionChangedEventHandler(delegate(object s, SelectionChangedEventArgs e) { UpdateTrainingEstimate(); });
             left.Children.Add(WpfTheme.TwoCol(WpfTheme.Field("New AI Name (Trained Into Weights)", tName), WpfTheme.Field("Neural Training Mode", tMode), 10));
@@ -720,17 +722,18 @@ namespace ACTU
             for (int i = 0; i < LlamaEngine.StudentBases.Length; i++)
                 tStudent.Items.Add(LlamaEngine.StudentBases[i].TierLabel + " (" + LlamaEngine.StudentBases[i].SizeGb + " GB)");
             tStudent.SelectedIndex = 2;
+            tMode.SelectionChanged += delegate { tStudent.IsEnabled = tMode.SelectedIndex != 2; };
             tStudent.SelectionChanged += new SelectionChangedEventHandler(delegate(object s, SelectionChangedEventArgs e) { UpdateTrainingEstimate(); });
             left.Children.Add(WpfTheme.TwoCol(WpfTheme.Field("Teacher AI (Researches & Teaches)", tTeacher), WpfTheme.Field("Student Base Size (Receives Weights)", tStudent), 10));
 
-            tPurpose = new TextBox { Text = "Unfiltered local coding, research, and PC engineering assistant" };
+            tPurpose = new TextBox { Text = "General-purpose assistant for coding, learning, and everyday questions" };
             left.Children.Add(WpfTheme.Field("Primary Purpose", tPurpose));
 
             left.Children.Add(WpfTheme.SectionHeader("Training Intensity & Time Budget", null));
             TextBlock dummy;
-            Grid gSamp = WpfTheme.SliderRow("Extra Teacher Pairs", 10, 250, 40, 5, " pairs", out tSamples, out dummy, UpdateTrainingEstimate);
+            Grid gSamp = WpfTheme.SliderRow("Extra Teacher Pairs", 10, 1000, 40, 5, " pairs", out tSamples, out dummy, UpdateTrainingEstimate);
             Grid gEp   = WpfTheme.SliderRow("Epochs", 1, 10, 3, 1, " ep", out tEpochs, out dummy, UpdateTrainingEstimate);
-            Grid gSt   = WpfTheme.SliderRow("Max Backprop Steps", 20, 600, 60, 10, " steps", out tSteps, out dummy, UpdateTrainingEstimate);
+            Grid gSt   = WpfTheme.SliderRow("Max Backprop Steps", 20, 20000, 60, 10, " steps", out tSteps, out dummy, UpdateTrainingEstimate);
             left.Children.Add(WpfTheme.ThreeCol(gSamp, gEp, gSt, 10));
 
             WrapPanel permWrap = new WrapPanel { Margin = new Thickness(0, 4, 0, 10) };
@@ -791,6 +794,31 @@ namespace ACTU
             advBody.Children.Add(WpfTheme.Field("Custom Stop Sequences (comma-separated)", tStops));
             advExp.Content = advBody;
             left.Children.Add(advExp);
+
+            Expander trainSettings = new Expander { Header = "Training data and custom architecture settings" };
+            StackPanel custom = new StackPanel { Margin = new Thickness(0, 6, 0, 8) };
+            tUsePublic = new CheckBox { Content = "Include downloaded public training pairs", IsChecked = true };
+            tUseTeacher = new CheckBox { Content = "Use a teacher to write examples (custom AI)", IsChecked = true };
+            tCurriculumLimit = MakeCombo(new[] { "2000", "5000", "10000", "20000", "35000" }, 2);
+            tTrainSequence = MakeCombo(new[] { "256", "512", "768", "1024", "1536", "2048" }, 1);
+            custom.Children.Add(tUsePublic);
+            custom.Children.Add(tUseTeacher);
+            custom.Children.Add(WpfTheme.TwoCol(WpfTheme.Field("Maximum curriculum pairs", tCurriculumLimit),
+                WpfTheme.Field("QLoRA training sequence length", tTrainSequence), 8));
+            tScratchWidth = MakeCombo(new[] { "128", "256", "384", "512" }, 1);
+            tScratchLayers = MakeCombo(new[] { "4", "6", "8", "12" }, 1);
+            tScratchContext = MakeCombo(new[] { "256", "384", "512", "768" }, 1);
+            tScratchVocab = MakeCombo(new[] { "2048", "4096", "8192", "16384" }, 1);
+            tScratchBatch = MakeCombo(new[] { "2", "4", "8", "12" }, 2);
+            tScratchEnglish = MakeCombo(new[] { "0", "100", "200", "400", "800" }, 2);
+            tScratchLr = MakeCombo(new[] { "0.0003", "0.0006", "0.001" }, 1);
+            custom.Children.Add(WpfTheme.ThreeCol(WpfTheme.Field("Custom width", tScratchWidth),
+                WpfTheme.Field("Custom layers", tScratchLayers), WpfTheme.Field("Custom context", tScratchContext), 8));
+            custom.Children.Add(WpfTheme.ThreeCol(WpfTheme.Field("Custom vocabulary", tScratchVocab),
+                WpfTheme.Field("Custom batch size", tScratchBatch), WpfTheme.Field("English warmup steps", tScratchEnglish), 8));
+            custom.Children.Add(WpfTheme.Field("Custom learning rate", tScratchLr));
+            trainSettings.Content = custom;
+            left.Children.Add(trainSettings);
 
             leftScroll.Content = left;
             leftBd.Child = leftScroll;
@@ -979,19 +1007,36 @@ namespace ACTU
                 ChildAiSpec sp = ser.Deserialize<ChildAiSpec>(File.ReadAllText(fp, Encoding.UTF8));
                 if (sp == null) return;
                 tName.Text = sp.Name; tPurpose.Text = sp.Purpose; tTopics.Text = sp.WebTopics; tLocalPath.Text = sp.LocalKnowledgePath; tRules.Text = sp.CustomRules;
-                tSamples.Value = Math.Max(10, Math.Min(250, sp.DatasetSamples));
+                tSamples.Value = Math.Max(10, Math.Min(1000, sp.DatasetSamples));
                 tEpochs.Value = Math.Max(1, Math.Min(10, sp.TrainingEpochs));
-                tSteps.Value = Math.Max(20, Math.Min(600, sp.MaxSteps));
+                tSteps.Value = Math.Max(20, Math.Min((int)tSteps.Maximum, sp.MaxSteps));
                 sCode.Value = sp.CodingSkill; sMath.Value = sp.MathSkill; sCre.Value = sp.CreativitySkill;
                 sDep.Value = sp.DepthSkill; sPush.Value = sp.PushbackSkill; sSkep.Value = sp.SkepticismSkill;
                 sHumor.Value = Math.Max(1, Math.Min(10, sp.HumorSkill));
                 sJargon.Value = Math.Max(1, Math.Min(10, sp.JargonSkill));
                 sRefusal.Value = Math.Max(1, Math.Min(10, sp.RefusalStrictness));
                 tThinkTags.IsChecked = sp.EnableThinkingTags;
+                tMode.SelectedIndex = sp.TrainingMode == "scratch" ? 2 : sp.TrainingMode == "micro_english" ? 1 : 0;
+                tUseTeacher.IsChecked = sp.UseTeacherExamples;
+                tUsePublic.IsChecked = sp.UsePublicCurriculum;
+                RestoreChoice(tCurriculumLimit, sp.CurriculumLimit.ToString());
+                RestoreChoice(tTrainSequence, sp.MaxSeqLen.ToString());
+                RestoreChoice(tScratchWidth, sp.ScratchWidth.ToString());
+                RestoreChoice(tScratchLayers, sp.ScratchLayers.ToString());
+                RestoreChoice(tScratchContext, sp.ScratchContext.ToString());
+                RestoreChoice(tScratchVocab, sp.ScratchVocab.ToString());
+                RestoreChoice(tScratchBatch, sp.ScratchBatch.ToString());
+                RestoreChoice(tScratchEnglish, sp.ScratchEnglishSteps.ToString());
+                RestoreChoice(tScratchLr, sp.ScratchLearningRate.ToString(CultureInfo.InvariantCulture));
                 tConsole.AppendText("[OK] Loaded blueprint: " + sp.Name + "\r\n");
                 UpdateTrainingEstimate();
             }
             catch (Exception ex) { tConsole.AppendText("[ERR] Blueprint load: " + ex.Message + "\r\n"); }
+        }
+
+        private static void RestoreChoice(ComboBox box, string value)
+        {
+            if (box.Items.Contains(value)) box.SelectedItem = value;
         }
 
         private ChildAiSpec CollectTrainerSpec()
@@ -1009,6 +1054,20 @@ namespace ACTU
             sp.DatasetSamples = (int)Math.Round(tSamples.Value);
             sp.TrainingEpochs = (int)Math.Round(tEpochs.Value);
             sp.MaxSteps = (int)Math.Round(tSteps.Value);
+            if (tScratchLr != null)
+            {
+                sp.UseTeacherExamples = tUseTeacher.IsChecked == true;
+                sp.UsePublicCurriculum = tUsePublic.IsChecked == true;
+                sp.CurriculumLimit = int.Parse(tCurriculumLimit.SelectedItem.ToString());
+                sp.MaxSeqLen = int.Parse(tTrainSequence.SelectedItem.ToString());
+                sp.ScratchWidth = int.Parse(tScratchWidth.SelectedItem.ToString());
+                sp.ScratchLayers = int.Parse(tScratchLayers.SelectedItem.ToString());
+                sp.ScratchContext = int.Parse(tScratchContext.SelectedItem.ToString());
+                sp.ScratchVocab = int.Parse(tScratchVocab.SelectedItem.ToString());
+                sp.ScratchBatch = int.Parse(tScratchBatch.SelectedItem.ToString());
+                sp.ScratchEnglishSteps = int.Parse(tScratchEnglish.SelectedItem.ToString());
+                sp.ScratchLearningRate = double.Parse(tScratchLr.SelectedItem.ToString(), CultureInfo.InvariantCulture);
+            }
             sp.IncludeVerifiedResearch = (tIncRes.IsChecked == true);
             sp.ReuseSavedCurriculum = (tReuseCurriculum.IsChecked == true);
             sp.EnableWebAccess = (tCWeb.IsChecked == true);
@@ -1050,15 +1109,15 @@ namespace ACTU
         {
             if (tEstLbl == null || tStudent == null || tStops == null || tIncRes == null || tReuseCurriculum == null || tCWeb == null || tBadCustom == null) return;
             TrainingEstimate est = ForgeEngine.EstimateTrainingBreakdown(CollectTrainerSpec(), HW);
-            tEstLbl.Text = est.SummaryText + "  |  Saved training pairs: " + (ResearchEngine.SavedPairs < 0 ? "CountingÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â¦" : ResearchEngine.SavedPairs.ToString("N0"));
+            tEstLbl.Text = est.SummaryText + "  |  Saved training pairs: " + (ResearchEngine.SavedPairs < 0 ? "Counting..." : ResearchEngine.SavedPairs.ToString("N0"));
         }
 
         private void StartRealTraining()
         {
             if (ForgeEngine.TrainRunning) return;
-            if (ResearchEngine.CurrentPhase == "AI_VERIFYING")
+            if (ResearchEngine.CurrentPhase == "AI_VERIFYING" || ResearchEngine.CurrentPhase == "PUBLIC_DATASET")
             {
-                MessageBox.Show("Wait for the scraper verifier to finish before starting training.");
+                MessageBox.Show("Wait for the knowledge operation to finish before starting training.");
                 return;
             }
             ChildAiSpec sp = CollectTrainerSpec();
@@ -1095,7 +1154,8 @@ namespace ACTU
             rCrawlerStrategy = MakeCombo(new[]
             {
                 "Classic crawler (pre-5.8.5)",
-                "Focused Web Search (full-page passages)"
+                "Focused Web Search (full-page passages)",
+                "Public training datasets (no login)"
             }, 0);
             left.Children.Add(WpfTheme.Field("Scraper strategy", rCrawlerStrategy));
 
@@ -1188,10 +1248,56 @@ namespace ACTU
                 foreach (CheckBox source in classicSources) source.IsEnabled = classic;
             };
 
+            Expander publicSettings = new Expander { Header = "Public dataset settings", Visibility = Visibility.Collapsed };
+            StackPanel publicFields = new StackPanel();
+            ComboBox publicMix = MakeCombo(new[] { "Coding + general English", "Coding only", "General English only", "Rosetta Code languages" }, 0);
+            TextBox publicTopics = new TextBox();
+            TextBox publicLanguages = new TextBox();
+            TextBlock publicStatus = new TextBlock { TextWrapping = TextWrapping.Wrap };
+            rPublicDatasetLimit = new TextBox { Text = Math.Max(1, Math.Min(35000, UserSettings.PublicDatasetLimit)).ToString() };
+            publicFields.Children.Add(WpfTheme.Field("Dataset mix", publicMix));
+            publicFields.Children.Add(WpfTheme.Field("Topic filter (comma-separated, blank for variety)", publicTopics));
+            publicFields.Children.Add(WpfTheme.Field("Rosetta languages (optional comma-separated names)", publicLanguages));
+            publicFields.Children.Add(WpfTheme.Field("Maximum public pairs (up to 35,000)", rPublicDatasetLimit));
+            publicFields.Children.Add(publicStatus);
+            publicSettings.Content = publicFields;
+            left.Children.Add(publicSettings);
+            rCrawlerStrategy.SelectionChanged += delegate
+            {
+                publicSettings.Visibility = rCrawlerStrategy.SelectedIndex == 2 ? Visibility.Visible : Visibility.Collapsed;
+                publicSettings.IsExpanded = rCrawlerStrategy.SelectedIndex == 2;
+                if (rCrawlerStrategy.SelectedIndex == 2)
+                {
+                    long pairs = ResearchEngine.PublicPairs;
+                    publicStatus.Text = "Public training pairs on disk: " + (pairs < 0 ? "Counting..." : pairs.ToString("N0"));
+                }
+            };
+
             rStartBtn = WpfTheme.Btn("Start research", "PrimaryBtn");
             rStartBtn.Padding = new Thickness(12, 10, 12, 10); rStartBtn.Margin = new Thickness(0, 0, 0, 8);
             rStartBtn.Click += new RoutedEventHandler(delegate(object s, RoutedEventArgs e)
             {
+                if (rCrawlerStrategy.SelectedIndex == 2)
+                {
+                    if (ForgeEngine.TrainRunning)
+                    {
+                        MessageBox.Show("Wait for training to finish before adding public training pairs.");
+                        return;
+                    }
+                    int maximum;
+                    if (!int.TryParse(rPublicDatasetLimit.Text, out maximum) || maximum < 1 || maximum > 35000)
+                    {
+                        MessageBox.Show("Choose a public dataset limit from 1 to 35,000.");
+                        return;
+                    }
+                    string mix = publicMix.SelectedIndex == 1 ? "coding" : publicMix.SelectedIndex == 2 ? "general" : publicMix.SelectedIndex == 3 ? "languages" : "mixed";
+                    string args = " --mode " + mix + " --topics=" + QuoteProcessArgument(publicTopics.Text)
+                        + " --languages=" + QuoteProcessArgument(publicLanguages.Text) + " --limit " + maximum;
+                    WasResearching = true;
+                    ResearchEngine.StartPublicDataset(QuoteProcessArgument(ResearchEngine.PublicDatasetPath), args, mix != "general");
+                    RefreshResearchFeedUi(true);
+                    return;
+                }
                 GgufCatalogEntry tc = LlamaEngine.Catalog[Math.Max(0, rTeacher.SelectedIndex)];
                 string modeKey = rModeCombo.SelectedIndex == 0 ? "scrape_then_verify" : (rModeCombo.SelectedIndex == 1 ? "turbo_auto" : "live_verify");
                 WasResearching = true;
@@ -1276,7 +1382,7 @@ namespace ACTU
             Grid statsGrid = new Grid();
             for (int c = 0; c < 6; c++) statsGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             statsGrid.Children.Add(MakeStatCell6("THIS SCRAPE", "0 docs", out rsScraped, 0, "InkBrush"));
-            statsGrid.Children.Add(MakeStatCell6("SAVED / PENDING", "CountingÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â¦", out rsVer, 1, "OkBrush"));
+            statsGrid.Children.Add(MakeStatCell6("SAVED / PENDING", "Counting...", out rsVer, 1, "OkBrush"));
             statsGrid.Children.Add(MakeStatCell6("LIVE SPEED", "0 /sec", out rsSpeed, 2, "WarnBrush"));
             statsGrid.Children.Add(MakeStatCell6("TIME REMAINING", "--", out rsTimeRem, 3, "SignalBrush"));
             statsGrid.Children.Add(MakeStatCell6("CAP REMAINING", "500 MB", out rsCapRem, 4, "InfoBrush"));
@@ -1359,7 +1465,9 @@ namespace ACTU
                 ? ("AI Check " + vDone + "/" + vTot)
                 : (sessScr.ToString("N0") + " docs this run");
             long saved = ResearchEngine.SavedPairs, queued = ResearchEngine.QueuedDocs;
-            rsVer.Text = saved < 0 || queued < 0 ? "CountingÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â¦" : saved.ToString("N0") + " / " + queued.ToString("N0");
+            rsVer.Text = saved < 0 || queued < 0 ? "Counting..." : saved.ToString("N0") + " / " + queued.ToString("N0");
+            if (rCrawlerStrategy.SelectedIndex == 2 && ResearchEngine.PublicPairs >= 0)
+                rsScraped.Text = ResearchEngine.PublicPairs.ToString("N0") + " public training pairs";
             rsSpeed.Text = dps.ToString("F0", CultureInfo.InvariantCulture) + "/s | " + liveMbps.ToString("F0", CultureInfo.InvariantCulture) + " Mbps";
             int vEta = snap.ContainsKey("verify_eta_sec") ? (int)snap["verify_eta_sec"] : 0;
             rsTimeRem.Text = running ? (phase == "AI_VERIFYING" ? ("AI ETA " + Theme.FormatSeconds(vEta)) : Theme.FormatSeconds(remSec)) : ((ResearchEngine.UnlimitedUntilTimeLimit ? "UNLIMITED" : (maxIt + " items")) + " / " + ResearchEngine.ScrapeMinutesBudget + "m");
@@ -1372,10 +1480,10 @@ namespace ACTU
             rStartBtn.IsEnabled = !running;
             rCrawlerStrategy.IsEnabled = !running;
             rVerifyNowBtn.IsEnabled = !running || (ResearchEngine.CanVerifyDuringScrape && phase != "AI_VERIFYING");
-            rPauseBtn.IsEnabled = running; rPauseBtn.Content = paused ? "Resume" : "Pause";
+            rPauseBtn.IsEnabled = running && phase != "PUBLIC_DATASET"; rPauseBtn.Content = paused ? "Resume" : "Pause";
             rStopBtn.IsEnabled = running;
 
-            NavResBadge.Text = saved < 0 ? "ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â¦" : saved.ToString("N0");
+            NavResBadge.Text = saved < 0 ? "..." : saved.ToString("N0");
             NavResBadge.SetResourceReference(TextBlock.ForegroundProperty, running ? "OkBrush" : "MutedBrush");
 
 
@@ -1602,6 +1710,9 @@ namespace ACTU
             cAgentCombo = new ComboBox();
             cAgentCombo.SelectionChanged += new SelectionChangedEventHandler(delegate(object s, SelectionChangedEventArgs e) { OnChatAgentChanged(); });
             insp.Children.Add(cAgentCombo);
+            Button ollamaExport = WpfTheme.Btn("Export selected model for Ollama", null);
+            ollamaExport.Click += delegate { ExportOllamaModel(); };
+            insp.Children.Add(ollamaExport);
             cBadgeLbl = new TextBlock { Text = "No AI selected", FontFamily = WpfTheme.FontMono, FontSize = 10.5, Margin = new Thickness(0, 6, 0, 6), TextWrapping = TextWrapping.Wrap };
             cBadgeLbl.SetResourceReference(TextBlock.ForegroundProperty, "OkBrush");
             insp.Children.Add(cBadgeLbl);
@@ -1664,6 +1775,29 @@ namespace ACTU
             Grid.SetColumn(sBd, 0); Grid.SetColumn(cDock, 1); Grid.SetColumn(iBd, 2);
             g.Children.Add(sBd); g.Children.Add(cDock); g.Children.Add(iBd);
             RegisterModule("03", g);
+        }
+
+        private bool ExportingOllama;
+        private void ExportOllamaModel()
+        {
+            if (ExportingOllama) return;
+            ChildAiSpec agent = GetSelectedChatAgent();
+            if (agent == null) { MessageBox.Show("Select a trained model first."); return; }
+            string folder = PickFolder();
+            if (string.IsNullOrEmpty(folder)) return;
+            ExportingOllama = true;
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                try
+                {
+                    string name;
+                    string package = OllamaExport.CreatePackage(agent, folder, out name);
+                    Ui(delegate { MessageBox.Show("Ollama package saved to " + package +
+                        "\r\nOpen Import.txt for the model import commands.", "ACTU Ollama export"); });
+                }
+                catch (Exception ex) { Ui(delegate { MessageBox.Show(ex.Message, "ACTU Ollama export"); }); }
+                finally { Ui(delegate { ExportingOllama = false; }); }
+            });
         }
 
         private ChildAiSpec GetSelectedChatAgent()

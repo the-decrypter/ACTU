@@ -43,19 +43,20 @@ def main():
     device = "cuda" if torch.cuda.is_available() else "cpu"
 
 
-    ck = torch.load(args.ckpt, map_location=device, weights_only=False)
+    ck = torch.load(args.ckpt, map_location=device, weights_only=True)
 
 
-    if ck.get("format") == "actu-bpe-v1":
+    if ck.get("format") in ("actu-bpe-v1", "actu-custom-llama-v1"):
         if ck.get("validation_loss", float("inf")) > 5.0:
             print("The student needs more varied training examples before I can show a reliable generated answer. "
                   "Use 02 Knowledge Scraper to collect and verify more examples, then train again.")
             return
-        from scratch_model import ScratchStudent, generate
+        from scratch_model import CustomStudent, ScratchStudent, generate
         from tokenizers import Tokenizer
         tokenizer = Tokenizer.from_str(ck["tokenizer"])
         tokenizer.encode_special_tokens = True
-        model = ScratchStudent(**ck["config"]).to(device)
+        model_type = CustomStudent if ck["format"] == "actu-custom-llama-v1" else ScratchStudent
+        model = model_type(**ck["config"]).to(device)
         model.load_state_dict(ck["state_dict"])
         model.eval()
         answer = generate(tokenizer, model, args.prompt, ck["config"]["context"], args.max_new, args.temp, device)

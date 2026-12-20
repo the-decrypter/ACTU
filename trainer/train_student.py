@@ -29,6 +29,8 @@ def check_environment(mode, require_bitsandbytes=False):
 
     if mode == "scratch":
         import tokenizers
+        import gguf
+        from transformers import LlamaForCausalLM
         return
 
     requirements = Path(__file__).with_name("requirements.txt").read_text(encoding="utf-8").splitlines()
@@ -288,15 +290,14 @@ def preflight(args):
     print("[OK] Student model and GGUF exporter passed preflight.", flush=True)
 
 
-def build_interleaved_curriculum(rows):
+def build_interleaved_curriculum(rows, limit=2000):
     """Keeps identity + teacher anchor pairs interleaved throughout so even short runs learn both identity & knowledge."""
     if len(rows) <= 60:
         return rows
     anchors = rows[:60]
     pool = rows[60:]
-    if len(pool) > 1940:
-        print(f"[TRAINER] Massive knowledge set ({len(rows):,} pairs) -- sampling 1,940 diverse pairs + all 60 identity/teacher anchors!", flush=True)
-        pool = random.sample(pool, 1940)
+    if len(pool) > limit - 60:
+        pool = random.Random(59).sample(pool, limit - 60)
     else:
         random.shuffle(pool)
 
@@ -360,9 +361,11 @@ def run_qlora_training(args):
         print(f"[TRAINER] GPU: {props.name} ({props.total_memory / (1024**3):.1f} GB VRAM)", flush=True)
 
     rows = load_jsonl(args.dataset)
+    if args.public_dataset and Path(args.public_dataset).is_file():
+        rows.extend(iter_jsonl(args.public_dataset))
     if len(rows) < 2:
         raise RuntimeError("Dataset has fewer than 2 valid Q&A pairs.")
-    rows = build_interleaved_curriculum(rows)
+    rows = build_interleaved_curriculum(rows, args.curriculum_limit)
     print(f"[TRAINER] Prepared {len(rows)} interleaved English examples (Assistant-Only Loss Masking ON).", flush=True)
 
     emit("LOADING_BASE", 0, 1, 0.0, 45, f"Loading Student weights & tokenizer: {args.base_model_id}")
@@ -546,10 +549,14 @@ def run_qlora_training(args):
 def training_signature(args, weights_path):
     with open(args.dataset, "rb") as dataset:
         dataset_id = hashlib.file_digest(dataset, "sha256").hexdigest()
+    public_id = ""
+    if args.public_dataset and Path(args.public_dataset).is_file():
+        with open(args.public_dataset, "rb") as dataset:
+            public_id = hashlib.file_digest(dataset, "sha256").hexdigest()
     return [
         str(weights_path.resolve()), args.base_model_id, dataset_id, args.system_prompt, args.epochs,
         args.max_steps, args.lora_r, args.lora_alpha, args.learning_rate, args.grad_accum,
-        args.max_seq_len, args.target_modules, args.backend,
+        args.max_seq_len, args.target_modules, args.backend, public_id, args.curriculum_limit,
     ]
 
 
@@ -587,44 +594,63 @@ def export_adapter(args, peft_dir, total_steps, loss, backend):
 
 def run_scratch_baby_gpt(args):
     import torch
-    from scratch_model import ScratchStudent, answer_loss, build_tokenizer, training_example
+    from scratch_model import CustomStudent, answer_loss, build_tokenizer, export_custom_gguf, training_example
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
     if device == "cuda":
         torch.set_float32_matmul_precision("high")
-    from itertools import chain, islice
+    from itertools import chain, islice, zip_longest
 
     rows = {}
     extra = iter_jsonl(args.research_dataset) if args.research_dataset and Path(args.research_dataset).is_file() else ()
-    for row in islice(chain(iter_jsonl(args.dataset), extra), 20000):
+    public = iter_jsonl(args.public_dataset) if args.public_dataset and Path(args.public_dataset).is_file() else ()
+    public_english = []
+    mixed = chain.from_iterable(zip_longest(iter_jsonl(args.dataset), public, extra))
+    for row in islice((item for item in mixed if item is not None), args.curriculum_limit * 2):
         question, answer = row["instruction"], row["output"]
         if isinstance(question, str) and isinstance(answer, str) and len(question.strip()) >= 8 and len(answer.strip()) >= 32:
-            rows.setdefault(question.strip().casefold(), (question.strip(), answer.strip()))
+            key = question.strip().casefold()
+            if key not in rows:
+                rows[key] = (question.strip(), answer.strip())
+                if row.get("dataset") == "databricks/databricks-dolly-15k":
+                    public_english.append(key)
     if len(rows) < 256:
         raise RuntimeError(
             f"Random-weight training needs at least 256 distinct, usable examples; found {len(rows)}. "
             "Gather more verified knowledge in 02 and include it in training, or import a larger JSONL."
         )
-    pairs = list(rows.values())
+    keys = list(rows)
     rng = random.Random(58)
-    rng.shuffle(pairs)
-    pairs = pairs[:10000]
+    rng.shuffle(keys)
+    keys = keys[:args.curriculum_limit]
+    pairs = [rows[key] for key in keys]
     heldout = min(64, max(16, len(pairs) // 20))
-    tokenizer = build_tokenizer(pairs[heldout:])
-    config = {"vocab": tokenizer.get_vocab_size(), "context": 384}
-    model = ScratchStudent(**config).to(device)
+    tokenizer = build_tokenizer(pairs[heldout:], args.scratch_vocab)
+    config = {"vocab": tokenizer.get_vocab_size(), "context": args.scratch_context, "width": args.scratch_width,
+              "heads": 8, "layers": args.scratch_layers}
+    model = CustomStudent(**config).to(device)
     examples = [training_example(tokenizer, q, a, config["context"]) for q, a in pairs]
     validation, training = examples[:heldout], examples[heldout:]
     steps = max(1200, args.max_steps)
-    opt = torch.optim.AdamW(model.parameters(), lr=0.0006)
-    schedule = torch.optim.lr_scheduler.CosineAnnealingLR(opt, steps, eta_min=0.00006)
+    opt = torch.optim.AdamW(model.parameters(), lr=args.scratch_lr)
+    schedule = torch.optim.lr_scheduler.CosineAnnealingLR(opt, steps, eta_min=args.scratch_lr / 10)
+    training_keys = set(keys[heldout:])
+    warmup = [training_example(tokenizer, "", rows[key][1], config["context"])
+              for key in public_english if key in training_keys]
+    if not warmup:
+        warmup = [training_example(tokenizer, "", answer, config["context"]) for _, answer in pairs[heldout:]
+                  if sum(c.isalpha() for c in answer) >= len(answer) * 0.55]
+    english_steps = min(args.scratch_english_steps, steps // 3) if warmup else 0
+    print(f"[SCRATCH] English-first warmup: {english_steps} steps; instruction training follows.", flush=True)
     best = float("inf")
     outfile = Path(args.output_dir) / f"{args.agent_name}-scratch.pt"
     start = time.time()
     for step in range(1, steps + 1):
         model.train()
         opt.zero_grad(set_to_none=True)
-        loss = answer_loss(model, rng.sample(training, 8 if device == "cuda" else 4), device)
+        examples = warmup if step <= english_steps else training
+        batch_size = min(len(examples), args.scratch_batch if device == "cuda" else min(args.scratch_batch, 4))
+        loss = answer_loss(model, rng.sample(examples, batch_size), device)
         if not torch.isfinite(loss):
             raise RuntimeError("Random-weight training diverged before completion.")
         loss.backward()
@@ -634,7 +660,7 @@ def run_scratch_baby_gpt(args):
         if step == 1 or step % 20 == 0:
             eta = (time.time() - start) / step * (steps - step)
             emit("TRAINING_SCRATCH", step, steps, loss.item(), eta, f"Scratch step {step}/{steps} | loss {loss.item():.3f}")
-        if step % 100 == 0 or step == steps:
+        if (step > english_steps and step % 100 == 0) or step == steps:
             model.eval()
             with torch.no_grad():
                 score = sum(answer_loss(model, validation[i:i + 4], device).item()
@@ -643,10 +669,16 @@ def run_scratch_baby_gpt(args):
             if score < best:
                 best = score
                 staging = outfile.with_suffix(".tmp")
-                torch.save({"format": "actu-bpe-v1", "config": config, "tokenizer": tokenizer.to_str(),
+                torch.save({"format": "actu-custom-llama-v1", "config": config, "tokenizer": tokenizer.to_str(),
                             "state_dict": model.state_dict(), "validation_loss": best}, staging)
                 staging.replace(outfile)
-    emit("DONE", steps, steps, best, 0, "Random-weight student saved at the best held-out checkpoint.")
+    checkpoint = torch.load(outfile, map_location=device, weights_only=True)
+    model.load_state_dict(checkpoint["state_dict"])
+    gguf_path = outfile.with_name(f"{args.agent_name}-scratch.gguf")
+    emit("EXPORT", steps, steps, best, 0, "Writing standalone GGUF for Ollama and llama.cpp.")
+    export_custom_gguf(model, tokenizer, gguf_path, args.agent_name)
+    print(f"SCRATCH_GGUF_OUTPUT={gguf_path}", flush=True)
+    emit("DONE", steps, steps, best, 0, "Random-weight student and standalone GGUF saved.")
     print(f"SCRATCH_PT_OUTPUT={outfile}", flush=True)
 
 
@@ -665,6 +697,15 @@ def main():
     p.add_argument("--base-model-id", default="Qwen/Qwen2.5-1.5B-Instruct")
     p.add_argument("--dataset")
     p.add_argument("--research-dataset")
+    p.add_argument("--public-dataset")
+    p.add_argument("--curriculum-limit", type=int, choices=range(256, 35001), metavar="256-35000", default=2000)
+    p.add_argument("--scratch-width", type=int, choices=[128, 256, 384, 512], default=256)
+    p.add_argument("--scratch-layers", type=int, choices=[4, 6, 8, 12], default=6)
+    p.add_argument("--scratch-context", type=int, choices=[256, 384, 512, 768], default=384)
+    p.add_argument("--scratch-vocab", type=int, choices=[2048, 4096, 8192, 16384], default=4096)
+    p.add_argument("--scratch-batch", type=int, choices=[2, 4, 8, 12], default=8)
+    p.add_argument("--scratch-english-steps", type=int, choices=[0, 100, 200, 400, 800], default=200)
+    p.add_argument("--scratch-lr", type=float, choices=[0.0003, 0.0006, 0.001], default=0.0006)
     p.add_argument("--output-dir")
     p.add_argument("--system-prompt", default="You are a custom local AI.")
     p.add_argument("--epochs", type=int, default=3)
