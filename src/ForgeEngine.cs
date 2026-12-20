@@ -637,7 +637,7 @@ namespace ACTU
                         if (pair == null || !pair.TryGetValue("instruction", out question) || string.IsNullOrWhiteSpace(question)
                             || !pair.TryGetValue("output", out answer) || string.IsNullOrWhiteSpace(answer))
                             throw new InvalidDataException("Line " + lineNumber + " needs nonempty instruction and output fields.");
-                        imported.Add(ser.Serialize(new Dictionary<string, string> { { "instruction", question }, { "output", answer } }));
+                        imported.Add(ser.Serialize(pair));
                     }
                     if (imported.Count < 2) throw new InvalidDataException("Provide at least two training examples.");
                     WriteTrainingFile(dsPath, string.Join("\n", imported) + "\n");

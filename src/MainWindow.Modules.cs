@@ -148,6 +148,13 @@ namespace ACTU
             DockPanel.SetDock(hdr, Dock.Top);
             root.Children.Add(hdr);
 
+            Button stackMiner = WpfTheme.Btn("Mine The Stack v2", null);
+            stackMiner.HorizontalAlignment = HorizontalAlignment.Left;
+            stackMiner.Margin = new Thickness(0, 0, 0, 8);
+            stackMiner.Click += delegate { OpenStackMiner(); };
+            DockPanel.SetDock(stackMiner, Dock.Top);
+            root.Children.Add(stackMiner);
+
             dsAddQ = new TextBox();
             dsAddA = new TextBox();
             Button addPairB = WpfTheme.Btn("+ Add Pair", "OkBtn"); addPairB.VerticalAlignment = VerticalAlignment.Bottom; addPairB.Margin = new Thickness(0, 0, 0, 8);
@@ -195,6 +202,109 @@ namespace ACTU
             root.Children.Add(dsGrid);
 
             RegisterModule("04", root);
+        }
+
+        private void OpenStackMiner()
+        {
+            string python = ForgeEngine.GetTrainerPythonExe();
+            if (string.IsNullOrEmpty(python))
+            {
+                MessageBox.Show("Set up the Python trainer in Hardware before mining The Stack v2.");
+                return;
+            }
+
+            StackPanel panel = new StackPanel { Margin = new Thickness(16) };
+            Window dialog = new Window
+            {
+                Owner = this, Title = "Mine The Stack v2", Width = 590,
+                SizeToContent = SizeToContent.Height, WindowStartupLocation = WindowStartupLocation.CenterOwner,
+                Content = panel
+            };
+            TextBox languages = new TextBox { Text = "Python,JavaScript,TypeScript,C-Sharp,PowerShell,SQL" };
+            TextBox topics = new TextBox();
+            TextBox count = new TextBox { Text = "240" };
+            panel.Children.Add(WpfTheme.Field("Languages (also supports Rust and Go)", languages));
+            panel.Children.Add(WpfTheme.Field("Topics or filenames (comma-separated, optional)", topics));
+            panel.Children.Add(WpfTheme.Field("Maximum code examples (2–1500)", count));
+
+            string generalPath = "";
+            Button chooseGeneral = WpfTheme.Btn("Choose general-purpose JSONL (optional)", null);
+            chooseGeneral.Click += delegate
+            {
+                Microsoft.Win32.OpenFileDialog open = new Microsoft.Win32.OpenFileDialog { Filter = "Training examples (*.jsonl)|*.jsonl" };
+                if (open.ShowDialog(dialog) != true) return;
+                generalPath = open.FileName;
+                chooseGeneral.Content = "General examples: " + Path.GetFileName(generalPath);
+            };
+            panel.Children.Add(chooseGeneral);
+            TextBlock status = new TextBlock
+            {
+                Text = "Requires approved Hugging Face and Software Heritage S3 access. Uses the credentials configured for this Windows account.",
+                TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 8, 0, 8)
+            };
+            panel.Children.Add(status);
+            Button start = WpfTheme.Btn("Save mined training JSONL", "PrimaryBtn");
+            panel.Children.Add(start);
+            bool running = false;
+            dialog.Closing += delegate(object sender, System.ComponentModel.CancelEventArgs e) { e.Cancel = running; };
+            start.Click += delegate
+            {
+                int limit;
+                if (!int.TryParse(count.Text, out limit) || limit < 2 || limit > 1500)
+                {
+                    status.Text = "Enter a maximum between 2 and 1500 examples.";
+                    return;
+                }
+                Microsoft.Win32.SaveFileDialog save = new Microsoft.Win32.SaveFileDialog
+                {
+                    Filter = "Training examples (*.jsonl)|*.jsonl", FileName = "stack-v2-coding.jsonl"
+                };
+                if (save.ShowDialog(dialog) != true) return;
+                string script = Path.Combine(ForgeEngine.TrainerDir, "stack_v2_miner.py");
+                string args = QuoteStackArgument(script) + " --languages=" + QuoteStackArgument(languages.Text)
+                    + " --topics=" + QuoteStackArgument(topics.Text) + " --count " + limit
+                    + " --output " + QuoteStackArgument(save.FileName);
+                if (!string.IsNullOrEmpty(generalPath)) args += " --general " + QuoteStackArgument(generalPath);
+                running = true;
+                start.IsEnabled = false;
+                status.Text = "Checking dataset access…";
+                ThreadPool.QueueUserWorkItem(delegate
+                {
+                    string last = "";
+                    try
+                    {
+                        Action<string> log = delegate(string line)
+                        {
+                            last = line.Trim();
+                            string update = last;
+                            Ui(delegate { status.Text = update; });
+                        };
+                        string deps = HardwareEngine.RunProcessCapture(python,
+                            "-c \"import boto3, pyarrow; print('ready')\"", 15000).Trim();
+                        if (deps != "ready")
+                        {
+                            log("Installing optional Stack v2 libraries in the trainer environment…");
+                            int install = HardwareEngine.RunProcessStreamingCancellable(python,
+                                "-m pip install \"boto3>=1.34,<2\" \"pyarrow>=15,<26\"", log, null);
+                            if (install != 0) throw new InvalidOperationException("Stack v2 dependencies could not be installed. " + last);
+                        }
+                        int exit = HardwareEngine.RunProcessStreamingCancellable(python, args, log, null);
+                        if (exit == 0) last += "\nOpen the file in Train New AI > JSONL to train on these examples.";
+                        else if (string.IsNullOrEmpty(last)) last = "Stack v2 mining ended with code " + exit + ".";
+                    }
+                    catch (Exception ex) { last = ex.Message; }
+                    Ui(delegate { status.Text = last; running = false; start.IsEnabled = true; });
+                });
+            };
+            dialog.ShowDialog();
+        }
+
+        private static string QuoteStackArgument(string value)
+        {
+            string quote = ((char)34).ToString();
+            string slash = ((char)92).ToString();
+            return quote + System.Text.RegularExpressions.Regex.Replace(value, @"(\\*)(""|$)", match =>
+                match.Groups[1].Value + match.Groups[1].Value + (match.Groups[2].Value == quote ? slash + quote : "")) + quote;
         }
 
         protected void LoadDatasetGrid()

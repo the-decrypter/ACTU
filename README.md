@@ -40,3 +40,24 @@ Each line must be a JSON object with an `instruction` and its desired `output`. 
 {"instruction":"How should a status update start?","output":"Start with the current status in one sentence."}
 {"instruction":"What should a status update include next?","output":"List any blockers and identify the next action."}
 ```
+
+### Mine a coding curriculum from The Stack v2
+
+In **Dataset Studio → Mine The Stack v2**, select languages and optionally enter
+comma-separated terms such as pytest, refactoring, or data validation. A term
+matches the file path or source text. The miner uses a bounded sample of the
+deduplicated dataset, filters generated and vendored files, and records each
+completion example's repository, revision, file path, and license. Preserve the
+export alongside any trained adapter for provenance. Run the tool again when
+refreshing your dataset for new upstream data or validated removals.
+
+Accept the [Hugging Face dataset terms](https://huggingface.co/datasets/bigcode/the-stack-v2-dedup)
+and sign in with Hugging Face in your Windows account. Configure the AWS credentials
+issued for your approved Software Heritage bucket access in the same account.
+The dataset metadata and source code require separate access.
+
+The default cap is 240 code examples plus up to 10 bundled general examples.
+Supply your own general-purpose JSONL to mix in one general example per three
+coding examples while general examples remain. In **Train New AI**, choose the
+export with **JSONL** and leave saved-curriculum reuse off. The 1.5B QLoRA student
+is the starting point for an RTX 3070 with 8 GB of VRAM.
