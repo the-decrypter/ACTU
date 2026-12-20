@@ -1,0 +1,56 @@
+﻿name: Build & Publish ACTU Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows-installer:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Compile Native ACTU.exe (.NET 4.x x64)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path build | Out-Null
+          $csc = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+          $fx  = Split-Path -Parent $csc
+          $sources = Get-ChildItem -Path src -Filter "*.cs" | ForEach-Object { $_.FullName }
+          & $csc /nologo /optimize /platform:x64 /target:winexe /out:build\ACTU.exe `
+            /win32icon:assets\actu.ico `
+            "/reference:$fx\System.dll" `
+            "/reference:$fx\System.Core.dll" `
+            "/reference:$fx\System.Drawing.dll" `
+            "/reference:$fx\System.Windows.Forms.dll" `
+            "/reference:$fx\System.Web.Extensions.dll" `
+            @sources
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Compile Professional Inno Setup Installer (ACTU-Setup.exe)
+        shell: pwsh
+        run: |
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            $iscc = "C:\Program Files\Inno Setup 7\ISCC.exe"
+          }
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress; if (Test-Path 'C:\Program Files\Inno Setup 7\ISCC.exe') { $iscc = 'C:\Program Files\Inno Setup 7\ISCC.exe' }
+            $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          }
+          & $iscc installer\ACTU.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Publish ACTU-Setup.exe & ACTU.exe to GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            dist/ACTU-Setup.exe
+            build/ACTU.exe
