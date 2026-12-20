@@ -220,7 +220,7 @@ namespace ACTU
                 sb.AppendLine("[ACTU WORKSTATION STATS]:");
                 sb.AppendLine("  Knowledge Folder : " + KnowledgeDir);
                 sb.AppendLine("  Scraped Files    : " + fc + " (" + Math.Round(bytes / (1024.0 * 1024.0), 2) + " MB) | FTS5 Index: " + (hasFts ? "ACTIVE" : "NONE"));
-                sb.AppendLine("  Verified Docs    : " + ResearchEngine.StatVerified + " | Drive Free: " + GetDriveFreeGb(KnowledgeDir) + " GB");
+                sb.AppendLine("  Saved training pairs: " + (ResearchEngine.SavedPairs < 0 ? "Counting…" : ResearchEngine.SavedPairs.ToString("N0")) + " | Drive Free: " + GetDriveFreeGb(KnowledgeDir) + " GB");
                 sb.AppendLine("  Active Engine    : " + (LlamaEngine.IsServerOnline() ? ("ONLINE (" + LlamaEngine.ActiveModelAlias + ")") : "IDLE"));
                 usedTags.Add("STATS");
             }

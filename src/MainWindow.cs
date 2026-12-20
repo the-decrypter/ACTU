@@ -43,6 +43,9 @@ namespace ACTU
         // Timers
         protected DispatcherTimer UiPollTimer;
         protected int LastResearchCount = -1;
+        private DateTime NextCorpusRefreshUtc;
+        private bool CorpusRefreshRunning;
+        private long LastSavedPairs = -2, LastQueuedDocs = -2;
         protected bool WasTraining = false;
         protected bool WasResearching = false;
 
@@ -639,7 +642,24 @@ namespace ACTU
             RefreshApiServerUi();
             // 2. Live Autonomous Research Feed (always refreshes on running -> stopped transition!)
             bool resRun = ResearchEngine.IsRunning;
-            if (resRun || WasResearching || ResearchEngine.StatHarvested != LastResearchCount)
+            if (!CorpusRefreshRunning && DateTime.UtcNow >= NextCorpusRefreshUtc)
+            {
+                CorpusRefreshRunning = true;
+                ThreadPool.QueueUserWorkItem(delegate
+                {
+                    try { ResearchEngine.RefreshCorpusCounts(); }
+                    finally { Ui(delegate { CorpusRefreshRunning = false; NextCorpusRefreshUtc = DateTime.UtcNow.AddSeconds(10); }); }
+                });
+            }
+            if (LastSavedPairs != ResearchEngine.SavedPairs || LastQueuedDocs != ResearchEngine.QueuedDocs)
+            {
+                LastSavedPairs = ResearchEngine.SavedPairs;
+                LastQueuedDocs = ResearchEngine.QueuedDocs;
+                RefreshDatasetCount();
+                UpdateTrainingEstimate();
+                RefreshResearchFeedUi(false);
+            }
+            else if (resRun || WasResearching || ResearchEngine.StatHarvested != LastResearchCount)
             {
                 bool justFinished = WasResearching && !resRun;
                 WasResearching = resRun;
@@ -1029,7 +1049,7 @@ namespace ACTU
         {
             if (tEstLbl == null || tStudent == null || tStops == null || tIncRes == null || tReuseCurriculum == null || tCWeb == null || tBadCustom == null) return;
             TrainingEstimate est = ForgeEngine.EstimateTrainingBreakdown(CollectTrainerSpec(), HW);
-            tEstLbl.Text = est.SummaryText + "  |  Verified Research Ready: " + ResearchEngine.StatVerified + " facts";
+            tEstLbl.Text = est.SummaryText + "  |  Saved training pairs: " + (ResearchEngine.SavedPairs < 0 ? "Counting…" : ResearchEngine.SavedPairs.ToString("N0"));
         }
 
         private void StartRealTraining()
@@ -1234,8 +1254,8 @@ namespace ACTU
             StackPanel statOuter = new StackPanel();
             Grid statsGrid = new Grid();
             for (int c = 0; c < 6; c++) statsGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            statsGrid.Children.Add(MakeStatCell6("SCRAPED SO FAR", "0 files (0 MB)", out rsScraped, 0, "InkBrush"));
-            statsGrid.Children.Add(MakeStatCell6("VERIFIED KEPT", "0", out rsVer, 1, "OkBrush"));
+            statsGrid.Children.Add(MakeStatCell6("THIS SCRAPE", "0 docs", out rsScraped, 0, "InkBrush"));
+            statsGrid.Children.Add(MakeStatCell6("SAVED / PENDING", "Counting…", out rsVer, 1, "OkBrush"));
             statsGrid.Children.Add(MakeStatCell6("LIVE SPEED", "0 /sec", out rsSpeed, 2, "WarnBrush"));
             statsGrid.Children.Add(MakeStatCell6("TIME REMAINING", "--", out rsTimeRem, 3, "SignalBrush"));
             statsGrid.Children.Add(MakeStatCell6("CAP REMAINING", "500 MB", out rsCapRem, 4, "InfoBrush"));
@@ -1299,12 +1319,10 @@ namespace ACTU
             bool running = (bool)snap["running"];
             bool paused = (bool)snap["paused"];
             int harv = (int)snap["harvested"];
-            int ver = (int)snap["verified"];
             double dps = Convert.ToDouble(snap["docs_per_sec"]);
             double liveMbps = Convert.ToDouble(snap["live_mbps"]);
             double kbps = Convert.ToDouble(snap["kb_per_sec"]);
             int savedFiles = (int)snap["saved_files"];
-            double usedMb = Convert.ToDouble(snap["used_mb"]);
             double remMb = Convert.ToDouble(snap["rem_mb"]);
             double capPct = Convert.ToDouble(snap["cap_pct"]);
             double progPct = Convert.ToDouble(snap["prog_pct"]);
@@ -1318,8 +1336,9 @@ namespace ACTU
 
             rsScraped.Text = phase == "AI_VERIFYING"
                 ? ("AI Check " + vDone + "/" + vTot)
-                : (harv + " docs (" + usedMb.ToString("F1", CultureInfo.InvariantCulture) + " MB)");
-            rsVer.Text = ver + " (+" + snap["pending"] + " pend)";
+                : (sessScr.ToString("N0") + " docs this run");
+            long saved = ResearchEngine.SavedPairs, queued = ResearchEngine.QueuedDocs;
+            rsVer.Text = saved < 0 || queued < 0 ? "Counting…" : saved.ToString("N0") + " / " + queued.ToString("N0");
             rsSpeed.Text = dps.ToString("F0", CultureInfo.InvariantCulture) + "/s | " + liveMbps.ToString("F0", CultureInfo.InvariantCulture) + " Mbps";
             int vEta = snap.ContainsKey("verify_eta_sec") ? (int)snap["verify_eta_sec"] : 0;
             rsTimeRem.Text = running ? (phase == "AI_VERIFYING" ? ("AI ETA " + Theme.FormatSeconds(vEta)) : Theme.FormatSeconds(remSec)) : ((ResearchEngine.UnlimitedUntilTimeLimit ? "UNLIMITED" : (maxIt + " items")) + " / " + ResearchEngine.ScrapeMinutesBudget + "m");
@@ -1334,9 +1353,9 @@ namespace ACTU
             rPauseBtn.IsEnabled = running; rPauseBtn.Content = paused ? "Resume" : "Pause";
             rStopBtn.IsEnabled = running;
 
-            NavResBadge.Text = ver.ToString();
+            NavResBadge.Text = saved < 0 ? "…" : saved.ToString("N0");
             NavResBadge.SetResourceReference(TextBlock.ForegroundProperty, running ? "OkBrush" : "MutedBrush");
-            NavDsBadge.Text = ver.ToString();
+
 
             LastResearchCount = harv;
             if (!forceRedraw && ModulePanels["02"].Visibility != Visibility.Visible) return;
@@ -1384,7 +1403,7 @@ namespace ACTU
             string itemId = it.Id;
             Button keepB = WpfTheme.Btn("Keep", "OkBtn"); keepB.Padding = new Thickness(7, 2, 7, 2); keepB.FontSize = 10.5; keepB.Margin = new Thickness(0, 0, 5, 0);
             keepB.Click += new RoutedEventHandler(delegate(object s, RoutedEventArgs e) { ResearchEngine.OverrideItemStatus(itemId, "VERIFIED"); RefreshResearchFeedUi(true); });
-            Button rejB = WpfTheme.Btn("Reject", "BanBtn"); rejB.Padding = new Thickness(7, 2, 7, 2); rejB.FontSize = 10.5;
+            Button rejB = WpfTheme.Btn("Reject in feed", "BanBtn"); rejB.Padding = new Thickness(7, 2, 7, 2); rejB.FontSize = 10.5;
             rejB.Click += new RoutedEventHandler(delegate(object s, RoutedEventArgs e) { ResearchEngine.OverrideItemStatus(itemId, "REJECTED"); RefreshResearchFeedUi(true); });
             rightBtns.Children.Add(keepB); rightBtns.Children.Add(rejB);
             DockPanel.SetDock(rightBtns, Dock.Right);

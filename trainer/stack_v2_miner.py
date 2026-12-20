@@ -151,17 +151,42 @@ def general_pairs(path):
             if all(isinstance(row.get(key), str) and row[key].strip() for key in ("instruction", "output")):
                 yield {key: value for key, value in row.items() if isinstance(value, str)}
 
+PUBLIC_CODE = "HuggingFaceH4/CodeAlpaca_20K"
+
+def public_examples(keywords):
+    from huggingface_hub import hf_hub_download
+    import pyarrow.parquet as parquet
+
+    shard = hf_hub_download(PUBLIC_CODE, "data/train-00000-of-00001.parquet", repo_type="dataset", token=False)
+    seen = set()
+    for batch in parquet.ParquetFile(shard).iter_batches(batch_size=256, columns=["prompt", "completion"]):
+        for row in batch.to_pylist():
+            prompt = (row["prompt"] or "").strip()
+            answer = (row["completion"] or "").strip()
+            if not prompt or not answer or len(prompt) > 1000 or len(answer) > 1500:
+                continue
+            if keywords and not any(term in (prompt + "\n" + answer).casefold() for term in keywords):
+                continue
+            if prompt in seen:
+                continue
+            seen.add(prompt)
+            yield {
+                "instruction": prompt, "output": answer, "dataset": PUBLIC_CODE,
+                "source": "https://huggingface.co/datasets/" + PUBLIC_CODE,
+            }
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--languages", default="Python,JavaScript,TypeScript,C-Sharp,PowerShell,SQL")
     parser.add_argument("--topics", default="", help="Comma-separated terms matched in file paths or source text")
     parser.add_argument("--count", type=int, default=240, help="Maximum mined coding examples")
+    parser.add_argument("--public", action="store_true", help="Import public CodeAlpaca training examples without credentials")
     parser.add_argument("--local-root", type=Path, help="Mine a local source folder without network credentials")
     parser.add_argument("--general", type=Path, default=Path(__file__).with_name("research_starter.jsonl"))
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()
     languages = list(dict.fromkeys(part.strip() for part in args.languages.split(",") if part.strip()))
-    if not languages or any(lang not in LANGUAGES for lang in languages):
+    if not args.public and (not languages or any(lang not in LANGUAGES for lang in languages)):
         parser.error("Choose languages from " + ", ".join(LANGUAGES))
     if not 2 <= args.count <= 1500:
         parser.error("Count must be 2–1500.")
@@ -172,7 +197,9 @@ def main():
     temporary = None
     try:
         streams = []
-        if args.local_root:
+        if args.public:
+            streams.append(public_examples(keywords))
+        elif args.local_root:
             if not args.local_root.is_dir():
                 parser.error("Choose an existing source folder.")
             streams.append(local_examples(args.local_root.resolve(), languages, keywords))
@@ -217,12 +244,12 @@ def main():
             with_general = mix(islice(round_robin(), args.count), general_pairs(args.general))
             for row in with_general:
                 total += 1
-                code_count += row.get("dataset") == ("local-source" if args.local_root else REPO)
+                code_count += row.get("dataset") == (PUBLIC_CODE if args.public else "local-source" if args.local_root else REPO)
                 target.write(json.dumps(row, ensure_ascii=False) + "\n")
                 if total % 25 == 0:
                     print(f"{code_count} code examples collected ({total} total).", flush=True)
         if code_count < 2:
-            raise RuntimeError("Fewer than two code examples matched. Try broader topics or more languages.")
+            raise RuntimeError("Fewer than two code examples matched. Try broader topics or a different source.")
         os.replace(temporary, args.output)
         print(f"Saved {code_count} code and {total - code_count} general examples to {args.output}.", flush=True)
     except Exception as exc:

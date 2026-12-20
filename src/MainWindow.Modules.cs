@@ -148,7 +148,7 @@ namespace ACTU
             DockPanel.SetDock(hdr, Dock.Top);
             root.Children.Add(hdr);
 
-            Button stackMiner = WpfTheme.Btn("Mine The Stack v2", null);
+            Button stackMiner = WpfTheme.Btn("Build coding dataset", null);
             stackMiner.HorizontalAlignment = HorizontalAlignment.Left;
             stackMiner.Margin = new Thickness(0, 0, 0, 8);
             stackMiner.Click += delegate { OpenStackMiner(); };
@@ -161,6 +161,7 @@ namespace ACTU
             addPairB.Click += new RoutedEventHandler(delegate(object s, RoutedEventArgs e)
             {
                 if (string.IsNullOrEmpty(dsAddQ.Text.Trim()) || string.IsNullOrEmpty(dsAddA.Text.Trim())) return;
+                if (!CanEditDataset()) return;
                 DsRows.Insert(0, new DatasetRow { Instruction = dsAddQ.Text.Trim(), Output = dsAddA.Text.Trim(), Source = "MANUAL", Accuracy = "100" });
                 dsAddQ.Clear(); dsAddA.Clear();
                 SaveDatasetGrid();
@@ -189,7 +190,7 @@ namespace ACTU
             delRowB.Click += new RoutedEventHandler(delegate(object s, RoutedEventArgs e)
             {
                 DatasetRow r = dsGrid.SelectedItem as DatasetRow;
-                if (r != null) { DsRows.Remove(r); SaveDatasetGrid(); if (!string.IsNullOrEmpty(dsSearchBox.Text.Trim())) { string tmp = dsSearchBox.Text; dsSearchBox.Text = ""; dsSearchBox.Text = tmp; } }
+                if (r != null && CanEditDataset()) { DsRows.Remove(r); SaveDatasetGrid(); if (!string.IsNullOrEmpty(dsSearchBox.Text.Trim())) { string tmp = dsSearchBox.Text; dsSearchBox.Text = ""; dsSearchBox.Text = tmp; } }
             });
             DockPanel.SetDock(delRowB, Dock.Bottom);
             root.Children.Add(delRowB);
@@ -216,7 +217,7 @@ namespace ACTU
             StackPanel panel = new StackPanel { Margin = new Thickness(16) };
             Window dialog = new Window
             {
-                Owner = this, Title = "Mine The Stack v2", Width = 590,
+                Owner = this, Title = "Build coding dataset", Width = 590,
                 SizeToContent = SizeToContent.Height, WindowStartupLocation = WindowStartupLocation.CenterOwner,
                 Content = panel
             };
@@ -227,11 +228,15 @@ namespace ACTU
             panel.Children.Add(WpfTheme.Field("Topics or filenames (comma-separated, optional)", topics));
             panel.Children.Add(WpfTheme.Field("Maximum code examples (2–1500)", count));
 
+            bool publicSource = true;
+            languages.IsEnabled = false;
             string localPath = "";
             Button localSource = WpfTheme.Btn("Choose local code folder (no AWS needed)", null);
             Button useStack = WpfTheme.Btn("Use The Stack v2", null);
-            useStack.IsEnabled = false;
+            Button usePublic = WpfTheme.Btn("Public CodeAlpaca", null);
+            usePublic.IsEnabled = false;
             StackPanel sourceButtons = new StackPanel { Orientation = Orientation.Horizontal };
+            sourceButtons.Children.Add(usePublic);
             sourceButtons.Children.Add(localSource);
             sourceButtons.Children.Add(useStack);
             panel.Children.Add(sourceButtons);
@@ -247,7 +252,7 @@ namespace ACTU
             panel.Children.Add(chooseGeneral);
             TextBlock status = new TextBlock
             {
-                Text = "Requires approved Hugging Face and Software Heritage S3 access. Uses the credentials configured for this Windows account.",
+                Text = "Public CodeAlpaca coding examples require no login. Use optional topic filters to narrow the results.",
                 TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 8, 0, 8)
             };
             localSource.Click += delegate
@@ -255,14 +260,29 @@ namespace ACTU
                 string selected = PickFolder();
                 if (string.IsNullOrEmpty(selected)) return;
                 localPath = selected;
+                publicSource = false;
+                languages.IsEnabled = true;
+                usePublic.IsEnabled = true;
                 useStack.IsEnabled = true;
                 status.Text = "Local code folder: " + selected;
             };
             useStack.Click += delegate
             {
                 localPath = "";
+                publicSource = false;
+                languages.IsEnabled = true;
+                usePublic.IsEnabled = true;
                 useStack.IsEnabled = false;
                 status.Text = "The Stack v2 requires both Hugging Face and Software Heritage S3 access.";
+            };
+            usePublic.Click += delegate
+            {
+                publicSource = true;
+                localPath = "";
+                languages.IsEnabled = false;
+                usePublic.IsEnabled = false;
+                useStack.IsEnabled = true;
+                status.Text = "Public CodeAlpaca coding examples require no login.";
             };
             panel.Children.Add(status);
             Button start = WpfTheme.Btn("Save mined training JSONL", "PrimaryBtn");
@@ -279,13 +299,15 @@ namespace ACTU
                 }
                 Microsoft.Win32.SaveFileDialog save = new Microsoft.Win32.SaveFileDialog
                 {
-                    Filter = "Training examples (*.jsonl)|*.jsonl", FileName = "stack-v2-coding.jsonl"
+                    Filter = "Training examples (*.jsonl)|*.jsonl", FileName = publicSource ? "codealpaca-coding.jsonl" : "coding-examples.jsonl"
                 };
                 if (save.ShowDialog(dialog) != true) return;
                 string script = Path.Combine(ForgeEngine.TrainerDir, "stack_v2_miner.py");
                 string args = QuoteStackArgument(script) + " --languages=" + QuoteStackArgument(languages.Text)
                     + " --topics=" + QuoteStackArgument(topics.Text) + " --count " + limit
                     + " --output " + QuoteStackArgument(save.FileName);
+                bool openDataset = publicSource;
+                if (openDataset) args += " --public";
                 bool local = !string.IsNullOrEmpty(localPath);
                 if (local) args += " --local-root " + QuoteStackArgument(localPath);
                 if (!string.IsNullOrEmpty(generalPath)) args += " --general " + QuoteStackArgument(generalPath);
@@ -304,12 +326,12 @@ namespace ACTU
                             Ui(delegate { status.Text = update; });
                         };
                         string deps = local ? "ready" : HardwareEngine.RunProcessCapture(python,
-                            "-c \"import boto3, pyarrow; print('ready')\"", 15000).Trim();
+                            (openDataset ? "-c \"import pyarrow; print('ready')\"" : "-c \"import boto3, pyarrow; print('ready')\""), 15000).Trim();
                         if (deps != "ready")
                         {
                             log("Installing optional Stack v2 libraries in the trainer environment…");
                             int install = HardwareEngine.RunProcessStreamingCancellable(python,
-                                "-m pip install \"boto3>=1.34,<2\" \"pyarrow>=15,<26\"", log, null);
+                                (openDataset ? "-m pip install \"pyarrow>=15,<26\"" : "-m pip install \"boto3>=1.34,<2\" \"pyarrow>=15,<26\""), log, null);
                             if (install != 0) throw new InvalidOperationException("Stack v2 dependencies could not be installed. " + last);
                         }
                         int exit = HardwareEngine.RunProcessStreamingCancellable(python, args, log, null);
@@ -345,12 +367,39 @@ namespace ACTU
                     Accuracy = pairs[i]["accuracy"]
                 });
             }
-            dsCountLbl.Text = DsRows.Count + " verified pairs";
-            NavDsBadge.Text = DsRows.Count.ToString();
+            FileInfo info = new FileInfo(ResearchEngine.VerifiedDatasetPath);
+            LoadedDatasetLength = info.Exists ? info.Length : 0;
+            LoadedDatasetStamp = info.Exists ? info.LastWriteTimeUtc : DateTime.MinValue;
+            LoadedDatasetRows = DsRows.Count;
+            RefreshDatasetCount();
+        }
+
+        private long LoadedDatasetLength;
+        private DateTime LoadedDatasetStamp;
+        private int LoadedDatasetRows;
+
+        private void RefreshDatasetCount()
+        {
+            long saved = ResearchEngine.SavedPairs;
+            dsCountLbl.Text = saved < 0 ? "Counting…" : "Showing " + Math.Min(DsRows.Count, saved).ToString("N0") + " of " + saved.ToString("N0");
+            NavDsBadge.Text = saved < 0 ? "…" : saved.ToString("N0");
+        }
+
+        private bool CanEditDataset()
+        {
+            FileInfo info = new FileInfo(ResearchEngine.VerifiedDatasetPath);
+            long length = info.Exists ? info.Length : 0;
+            DateTime stamp = info.Exists ? info.LastWriteTimeUtc : DateTime.MinValue;
+            if (!ResearchEngine.IsRunning && ResearchEngine.SavedPairs >= 0
+                && LoadedDatasetRows < 10000 && ResearchEngine.SavedPairs <= LoadedDatasetRows && length == LoadedDatasetLength && stamp == LoadedDatasetStamp)
+                return true;
+            MessageBox.Show("Refresh the dataset after scraping stops. Dataset Studio can edit a fully loaded dataset; you can export the full file even when only a preview is shown.");
+            return false;
         }
 
         private void SaveDatasetGrid()
         {
+            if (!CanEditDataset()) return;
             List<Dictionary<string, string>> list = new List<Dictionary<string, string>>();
             for (int i = 0; i < DsRows.Count; i++)
             {
@@ -364,12 +413,12 @@ namespace ACTU
                 });
             }
             ResearchEngine.SaveDatasetPairs(list);
-            dsCountLbl.Text = list.Count + " verified pairs (saved)";
-            NavDsBadge.Text = list.Count.ToString();
+            LoadDatasetGrid();
         }
 
         private void DeduplicateDataset()
         {
+            if (!CanEditDataset()) return;
             HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             for (int i = DsRows.Count - 1; i >= 0; i--)
             {
@@ -382,6 +431,7 @@ namespace ACTU
 
         private void ImportDatasetJsonl()
         {
+            if (!CanEditDataset()) return;
             string path = PickFile("JSONL Dataset (*.jsonl)|*.jsonl|All Files|*.*");
             if (string.IsNullOrEmpty(path) || !File.Exists(path)) return;
             JavaScriptSerializer ser = new JavaScriptSerializer();
@@ -406,7 +456,6 @@ namespace ACTU
 
         private void ExportDatasetJsonl()
         {
-            SaveDatasetGrid();
             Microsoft.Win32.SaveFileDialog sfd = new Microsoft.Win32.SaveFileDialog { FileName = "actu_verified_dataset.jsonl", Filter = "JSONL (*.jsonl)|*.jsonl" };
             if (sfd.ShowDialog() == true && File.Exists(ResearchEngine.VerifiedDatasetPath))
             {

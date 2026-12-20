@@ -192,6 +192,71 @@ namespace ACTU
             RefreshStorageMetricsFull();
         }
 
+        // The feed is capped for UI performance. Corpus counts come from complete JSONL records on disk.
+        private sealed class JsonlTally
+        {
+            private long offset;
+            private long count;
+            private DateTime created;
+            private DateTime modified;
+
+            public void Reset() { offset = count = 0; created = modified = DateTime.MinValue; }
+
+            public long Read(string path)
+            {
+                FileInfo info = new FileInfo(path);
+                if (!info.Exists)
+                {
+                    offset = count = 0;
+                    return 0;
+                }
+                DateTime stamp = info.LastWriteTimeUtc;
+                DateTime creation = info.CreationTimeUtc;
+                if (offset == info.Length && modified == stamp && created == creation) return count;
+                using (FileStream file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                {
+                    long length = file.Length;
+                    bool append = created == creation && length > offset;
+                    long newCount = append ? count : 0;
+                    file.Position = append ? offset : 0;
+                    byte[] chunk = new byte[65536];
+                    while (file.Position < length)
+                    {
+                        int read = file.Read(chunk, 0, (int)Math.Min(chunk.Length, length - file.Position));
+                        if (read == 0) break;
+                        for (int i = 0; i < read; i++)
+                            if (chunk[i] == 10) newCount++;
+                    }
+                    offset = file.Position;
+                    count = newCount;
+                    created = creation;
+                    modified = stamp;
+                    return count;
+                }
+            }
+        }
+
+        private static readonly JsonlTally SavedTally = new JsonlTally();
+        private static readonly JsonlTally PendingTally = new JsonlTally();
+        private static readonly JsonlTally InflightTally = new JsonlTally();
+        private static long _savedPairs = -1, _queuedDocs = -1;
+        public static long SavedPairs { get { return Interlocked.Read(ref _savedPairs); } }
+        public static long QueuedDocs { get { return Interlocked.Read(ref _queuedDocs); } }
+
+        public static void RefreshCorpusCounts()
+        {
+            lock (SavedTally)
+            {
+                try
+                {
+                    Interlocked.Exchange(ref _savedPairs, SavedTally.Read(VerifiedDatasetPath));
+                    Interlocked.Exchange(ref _queuedDocs, PendingTally.Read(PendingVerifyPath) + InflightTally.Read(VerificationBatchPath));
+                }
+                catch (IOException) { } // Retry on the next refresh if the verifier rotates its queue.
+                catch (UnauthorizedAccessException) { }
+            }
+        }
+
         public static void RefreshStorageMetricsFull()
         {
             int fCount;
@@ -396,33 +461,6 @@ namespace ACTU
             catch { }
         }
 
-        private static void RebuildVerifiedDatasetFull()
-        {
-            FlushDiskBuffers(true);
-            try
-            {
-                JavaScriptSerializer ser = new JavaScriptSerializer();
-                StringBuilder jsonl = new StringBuilder();
-                List<ResearchFactItem> snap;
-                lock (SyncLock) { snap = new List<ResearchFactItem>(LiveFeed); }
-                for (int i = 0; i < snap.Count; i++)
-                {
-                    ResearchFactItem it = snap[i];
-                    if (it.Status == "VERIFIED" && !string.IsNullOrEmpty(it.DistilledQuestion) && !string.IsNullOrEmpty(it.DistilledAnswer))
-                    {
-                        Dictionary<string, object> row = new Dictionary<string, object>
-                        {
-                            { "instruction", it.DistilledQuestion }, { "output", it.DistilledAnswer },
-                            { "source", it.SourceType + " | " + it.Url }, { "accuracy", it.AccuracyScore }
-                        };
-                        jsonl.AppendLine(ser.Serialize(row));
-                    }
-                }
-                lock (DiskWriteLock) { File.WriteAllText(VerifiedDatasetPath, jsonl.ToString(), Encoding.UTF8); }
-            }
-            catch { }
-        }
-
         public static Dictionary<string, object> GetSnapshot()
         {
             double usedMb = Math.Round(TotalScrapedBytes / (1024.0 * 1024.0), 2);
@@ -451,7 +489,7 @@ namespace ACTU
                     { "activity", CurrentActivity }, { "domain", ActiveDomain }, { "knowledge_dir", ResearchDir },
                     { "queue_count", QueryQueue.Count }, { "harvested", StatHarvested }, { "verified", StatVerified },
                     { "pending", StatPending }, { "deep_dives", StatDeepDives }, { "rejected", StatRejected },
-                    { "session_scraped", _sessionScraped }, { "unlimited", UnlimitedUntilTimeLimit }, { "max_items", MaxItemsToScrape },
+                    { "session_scraped", Interlocked.CompareExchange(ref _sessionScraped, 0, 0) + Interlocked.CompareExchange(ref _machDocs, 0, 0) }, { "unlimited", UnlimitedUntilTimeLimit }, { "max_items", MaxItemsToScrape },
                     { "verify_done", _sessionVerifyDone }, { "verify_total", _sessionVerifyTotal },
                     { "saved_files", TotalSavedFiles }, { "used_mb", usedMb }, { "cap_mb", capMb },
                     { "rem_mb", remMb }, { "cap_pct", capPct }, { "drive_free_gb", DriveFreeGb },
@@ -539,6 +577,7 @@ namespace ACTU
                 Path.Combine(ResearchDir, "knowledge_fts.db-shm"), Path.Combine(ResearchDir, "knowledge_fts.db-journal") })
                 File.Delete(path);
             RefreshStorageMetricsFull();
+            RefreshCorpusCounts();
             CurrentPhase = "IDLE";
             CurrentActivity = "Knowledge folder cleared.";
         }
@@ -549,6 +588,7 @@ namespace ACTU
         public static bool OverrideItemStatus(string id, string newStatus)
         {
             bool changed = false;
+            bool newlyVerified = false;
             ResearchFactItem target = null;
             lock (SyncLock)
             {
@@ -560,7 +600,7 @@ namespace ACTU
                         LiveFeed[i].Status = newStatus;
                         if (newStatus == "VERIFIED" && LiveFeed[i].AccuracyScore < MinAccuracyThreshold) LiveFeed[i].AccuracyScore = 95;
                         if (newStatus == "VERIFIED" && string.IsNullOrEmpty(LiveFeed[i].DistilledQuestion)) BuildAutoDistilledQA(LiveFeed[i], ActiveDomain);
-                        if (old != "VERIFIED" && newStatus == "VERIFIED") StatVerified++;
+                        if (old != "VERIFIED" && newStatus == "VERIFIED") { StatVerified++; newlyVerified = true; }
                         else if (old == "VERIFIED" && newStatus != "VERIFIED") StatVerified = Math.Max(0, StatVerified - 1);
                         target = LiveFeed[i];
                         changed = true;
@@ -570,8 +610,7 @@ namespace ACTU
             }
             if (changed)
             {
-                if (target != null && newStatus == "VERIFIED") QueueVerifiedForDiskWrite(target, ActiveDomain);
-                RebuildVerifiedDatasetFull();
+                if (target != null && newlyVerified) QueueVerifiedForDiskWrite(target, ActiveDomain);
                 SaveFeedToDiskThrottled(true);
             }
             return changed;
@@ -2054,14 +2093,15 @@ namespace ACTU
             List<Dictionary<string, string>> pairs = new List<Dictionary<string, string>>();
             if (!File.Exists(VerifiedDatasetPath)) return pairs;
             JavaScriptSerializer ser = new JavaScriptSerializer();
-            string[] lines;
-            lock (DiskWriteLock) { lines = File.ReadAllLines(VerifiedDatasetPath, Encoding.UTF8); }
-            for (int i = 0; i < lines.Length && pairs.Count < 10000; i++)
+            using (FileStream file = new FileStream(VerifiedDatasetPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            using (StreamReader reader = new StreamReader(file, Encoding.UTF8))
+            while (pairs.Count < 10000 && !reader.EndOfStream)
             {
-                if (string.IsNullOrEmpty(lines[i].Trim())) continue;
+                string line = reader.ReadLine();
+                if (string.IsNullOrWhiteSpace(line)) continue;
                 try
                 {
-                    Dictionary<string, object> d = ser.Deserialize<Dictionary<string, object>>(lines[i]);
+                    Dictionary<string, object> d = ser.Deserialize<Dictionary<string, object>>(line);
                     if (d != null && d.ContainsKey("instruction") && d.ContainsKey("output"))
                     {
                         pairs.Add(new Dictionary<string, string>
@@ -2084,7 +2124,12 @@ namespace ACTU
             JavaScriptSerializer ser = new JavaScriptSerializer();
             StringBuilder sb = new StringBuilder();
             for (int i = 0; i < pairs.Count; i++) sb.AppendLine(ser.Serialize(pairs[i]));
-            lock (DiskWriteLock) { File.WriteAllText(VerifiedDatasetPath, sb.ToString(), Encoding.UTF8); }
+            lock (SavedTally)
+            {
+                lock (DiskWriteLock) { File.WriteAllText(VerifiedDatasetPath, sb.ToString(), Encoding.UTF8); }
+                SavedTally.Reset();
+                Interlocked.Exchange(ref _savedPairs, pairs.Count);
+            }
         }
     }
 }
