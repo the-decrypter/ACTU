@@ -321,78 +321,104 @@ namespace ACTU
             if (Directory.Exists(dir)) Directory.Delete(dir, true);
         }
 
+        private static readonly object TrainerSetupLock = new object();
+
         public static bool EnsureTrainerVenv(HardwareProfile hp, Action<string> log)
         {
-            string readyFlag = Path.Combine(VenvDir, ".actu_trainer_v56_ready");
-            string venvPy = GetTrainerPythonExe();
-            if (File.Exists(readyFlag) && !string.IsNullOrEmpty(venvPy))
-            {
-                log("[SKIPPED] Local PyTorch GPU Trainer environment already installed at " + VenvDir);
-                return true;
-            }
+            return EnsureTrainerVenv(hp, "qlora", log);
+        }
 
-            log("[SETUP] Preparing/updating isolated PyTorch + PEFT + Tokenizer + GGUF trainer environment...");
+        private static bool EnsureTrainerVenv(HardwareProfile hp, string mode, Action<string> log)
+        {
+            lock (TrainerSetupLock)
+                return PrepareTrainerVenv(hp, mode, log);
+        }
 
-            string hostPy = FindCompatiblePython();
-            if (string.IsNullOrEmpty(hostPy))
+        private static bool PrepareTrainerVenv(HardwareProfile hp, string mode, Action<string> log)
+        {
+            string trainScript = Path.Combine(TrainerDir, "train_student.py");
+            if (!File.Exists(trainScript))
             {
-                log("  Installing Python 3.12 via winget...");
-                HardwareEngine.RunProcessStreaming("winget", "install -e --id Python.Python.3.12 --accept-package-agreements --accept-source-agreements --silent", log);
-                hostPy = FindCompatiblePython();
+                log("[ERROR] Missing " + trainScript + ". Reinstall ACTU and retry.");
+                return false;
             }
-            if (string.IsNullOrEmpty(hostPy))
+            string requirements = Path.Combine(TrainerDir, "requirements.txt");
+            if (mode == "qlora" && !File.Exists(requirements))
             {
-                log("[ERROR] Could not locate Python 3.10-3.12. Install Python 3.12 from python.org and retry.");
+                log("[ERROR] Missing trainer requirements at " + requirements + ". Reinstall ACTU and retry.");
                 return false;
             }
 
-            if (!File.Exists(Path.Combine(VenvDir, "Scripts", "python.exe")))
-            {
-                log("  Creating virtual environment using: " + hostPy);
-                HardwareEngine.RunProcessStreaming(hostPy, "-m venv \"" + VenvDir + "\"", log);
-            }
-            venvPy = GetTrainerPythonExe();
+            string venvPy = GetTrainerPythonExe();
             if (string.IsNullOrEmpty(venvPy))
             {
-                log("[ERROR] Failed to create trainer-venv.");
-                return false;
+                string hostPy = FindCompatiblePython();
+                if (string.IsNullOrEmpty(hostPy))
+                {
+                    log("[SETUP] Installing Python 3.12 via winget...");
+                    HardwareEngine.RunProcessStreaming("winget", "install -e --id Python.Python.3.12 --accept-package-agreements --accept-source-agreements --silent", log);
+                    hostPy = FindCompatiblePython();
+                }
+                if (string.IsNullOrEmpty(hostPy))
+                {
+                    log("[ERROR] Install 64-bit Python 3.12 and retry.");
+                    return false;
+                }
+
+                log("[SETUP] Creating the isolated trainer environment...");
+                if (HardwareEngine.RunProcessStreaming(hostPy, "-m venv \"" + VenvDir + "\"", log) != 0)
+                    return false;
+                venvPy = GetTrainerPythonExe();
+                if (string.IsNullOrEmpty(venvPy))
+                {
+                    log("[ERROR] Could not create the trainer environment at " + VenvDir);
+                    return false;
+                }
             }
 
-            HardwareEngine.RunProcessStreaming(venvPy, "-m pip install --upgrade pip --quiet", log);
-
-            bool hasTorch = HardwareEngine.RunProcessCapture(venvPy, "-c \"import torch; print(torch.__version__)\"", 6000).Trim().Length > 0;
-            if (!hasTorch)
+            bool isNvidia = hp != null && hp.GpuVendor == "NVIDIA";
+            string torchBuild = HardwareEngine.RunProcessCapture(venvPy,
+                "-c \"import torch; print('CUDA' if torch.version.cuda else 'CPU')\"", 15000).Trim();
+            if (string.IsNullOrEmpty(torchBuild) || (isNvidia && torchBuild == "CPU"))
             {
-                bool isNvidia = (hp != null && hp.GpuVendor == "NVIDIA");
-                if (isNvidia)
+                string backend = isNvidia ? "cu124" : "cpu";
+                string wheel = isNvidia ? "torch==2.6.0+cu124" : "torch==2.6.0";
+                log("[SETUP] Installing PyTorch for " + backend + "...");
+                int torchExit = HardwareEngine.RunProcessStreaming(venvPy,
+                    "-m pip --isolated install " + wheel + " --index-url https://download.pytorch.org/whl/" + backend, log);
+                if (torchExit != 0)
                 {
-                    log("  Installing PyTorch with NVIDIA CUDA acceleration (cu124)...");
-                    int tc = HardwareEngine.RunProcessStreaming(venvPy, "-m pip install torch --index-url https://download.pytorch.org/whl/cu124", log);
-                    if (tc != 0)
+                    log("[ERROR] PyTorch setup failed (exit " + torchExit + "). Check the download error above and retry.");
+                    return false;
+                }
+            }
+
+            string checkArgs = "\"" + trainScript + "\" --check-environment --mode " + mode;
+            if (isNvidia && mode == "qlora") checkArgs += " --require-bitsandbytes";
+            if (HardwareEngine.RunProcessCapture(venvPy, checkArgs, 60000).Trim() != "ACTU_TRAINER_READY")
+            {
+                if (mode == "qlora")
+                {
+                    log("[SETUP] Repairing the Python trainer packages. Your models and training data are kept.");
+                    string installArgs = "-m pip --isolated install -r \"" + requirements + "\"";
+                    if (isNvidia) installArgs += " bitsandbytes==0.46.1";
+                    int installExit = HardwareEngine.RunProcessStreaming(venvPy, installArgs, log);
+                    if (installExit != 0)
                     {
-                        log("  Falling back to standard PyTorch wheel...");
-                        HardwareEngine.RunProcessStreaming(venvPy, "-m pip install torch", log);
+                        log("[ERROR] Trainer dependency repair failed (exit " + installExit + "). Check the pip error above and retry.");
+                        return false;
                     }
                 }
-                else
+
+                if (HardwareEngine.RunProcessStreaming(venvPy, checkArgs, log) != 0)
                 {
-                    log("  Installing PyTorch CPU runtime...");
-                    HardwareEngine.RunProcessStreaming(venvPy, "-m pip install torch", log);
+                    log("[ERROR] The Python trainer failed its environment check. See the error above.");
+                    return false;
                 }
             }
 
-            log("  Verifying transformers, peft, bitsandbytes, accelerate, safetensors, gguf, sentencepiece, tiktoken, protobuf, blobfile...");
-            int rc = HardwareEngine.RunProcessStreaming(venvPy,
-                "-m pip install --quiet transformers peft bitsandbytes accelerate safetensors gguf sentencepiece tiktoken protobuf blobfile pyyaml huggingface_hub", log);
-
-            if (rc == 0)
-            {
-                File.WriteAllText(readyFlag, "ready");
-                log("[OK] Real PyTorch Neural Weight Trainer environment is ready!");
-                return true;
-            }
-            log("[ERROR] pip install exited with code " + rc);
-            return false;
+            log("[OK] Python trainer environment verified.");
+            return true;
         }
 
         private static string FindCompatiblePython()
@@ -411,12 +437,9 @@ namespace ACTU
             }
             string fromPy = HardwareEngine.RunProcessCapture("py", "-3.12 -c \"import sys; print(sys.executable)\"", 3000).Trim();
             if (!string.IsNullOrEmpty(fromPy) && File.Exists(fromPy)) return fromPy;
-            string fromPath = HardwareEngine.RunProcessCapture("where", "python", 3000).Trim();
-            if (!string.IsNullOrEmpty(fromPath))
-            {
-                string first = fromPath.Split(new char[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)[0];
-                if (File.Exists(first) && !first.ToLowerInvariant().Contains("windowsapps")) return first;
-            }
+            string fromPath = HardwareEngine.RunProcessCapture("python",
+                "-c \"import sys; print(sys.executable) if (3, 10) <= sys.version_info[:2] <= (3, 12) else None\"", 3000).Trim();
+            if (!string.IsNullOrEmpty(fromPath) && File.Exists(fromPath)) return fromPath;
             return "";
         }
 
@@ -495,6 +518,41 @@ namespace ACTU
             send("PREP", 2, 0, 1, 0, initialEst.TotalSeconds, "ACTU REAL TEACHER-TO-STUDENT TRAINER :: " + spec.Name + " (" + spec.TrainingMode.ToUpperInvariant() + ")");
             send("PREP", 2, 0, 1, 0, initialEst.TotalSeconds, initialEst.SummaryText);
             send("PREP", 2, 0, 1, 0, initialEst.TotalSeconds, "======================================================================");
+
+            string mode = spec.TrainingMode == "scratch" ? "scratch" : "qlora";
+            string trainScript = Path.Combine(TrainerDir, "train_student.py");
+            Action<string> setupLog = delegate(string message)
+            {
+                send("VENV_CHECK", 3, 0, 1, 0, initialEst.TotalSeconds, message);
+            };
+            setupLog("[SETUP] Checking the trainer before starting the teacher...");
+            if (!EnsureTrainerVenv(hp, mode, setupLog) || CancelTrainRequested)
+                return false;
+
+            if (mode == "qlora")
+            {
+                int preflightExit;
+                try
+                {
+                    preflightExit = HardwareEngine.RunProcessStreamingCancellable(GetTrainerPythonExe(),
+                        "\"" + trainScript + "\" --preflight --base-model-id \"" + spec.StudentHfRepoId + "\"",
+                        setupLog, delegate(Process proc)
+                        {
+                            ActiveTrainerProc = proc;
+                            if (CancelTrainRequested && !proc.HasExited) proc.Kill();
+                        });
+                }
+                finally
+                {
+                    ActiveTrainerProc = null;
+                }
+                if (CancelTrainRequested) return false;
+                if (preflightExit != 0)
+                {
+                    send("ERROR", 0, 0, 1, 0, 0, "[ERROR] Student model preflight failed. See the tokenizer or exporter error above.");
+                    return false;
+                }
+            }
 
             // STAGE 1: Ensure llama.cpp + Teacher GGUF + Student Base GGUF
             send("PREP", 5, 0, 1, 0, initialEst.TotalSeconds, "[1/4] Verifying local Teacher AI engine & base GGUF files...");
@@ -653,30 +711,16 @@ namespace ACTU
             JavaScriptSerializer ser = new JavaScriptSerializer();
             StringBuilder jsonl = new StringBuilder();
             for (int i = 0; i < dataset.Count; i++) jsonl.AppendLine(ser.Serialize(dataset[i]));
-            File.WriteAllText(dsPath, jsonl.ToString(), Encoding.UTF8);
+            File.WriteAllText(dsPath, jsonl.ToString(), new UTF8Encoding(false));
             spec.CurriculumPairCount = dataset.Count;
 
             if (CancelTrainRequested) return false;
 
-            // STAGE 3: Real PyTorch Neural Weight Backpropagation + GGUF Export
-            send("VENV_CHECK", 58, 0, 1, 0, initialEst.TrainSeconds + initialEst.ConvertSeconds,
-                "[3/4] Verifying local PyTorch CUDA Trainer environment...");
-            if (!EnsureTrainerVenv(hp, delegate(string m) { send("VENV_CHECK", 60, 0, 1, 0, initialEst.TrainSeconds + initialEst.ConvertSeconds, m); }))
-            {
-                return false;
-            }
-
-            string trainScript = Path.Combine(TrainerDir, "train_student.py");
-            if (!File.Exists(trainScript))
-            {
-                send("ERROR", 0, 0, 1, 0, 0, "[ERROR] Missing trainer\\train_student.py at " + trainScript);
-                return false;
-            }
-
+            // STAGE 3: Real PyTorch neural weight training and GGUF export
             string sysCompact = BuildCompactSystemPrompt(spec, hp).Replace("\"", "'").Replace("\r", " ").Replace("\n", " ");
             string pyArgs =
                 "\"" + trainScript + "\" " +
-                "--mode " + (spec.TrainingMode == "scratch" ? "scratch" : "qlora") + " " +
+                "--mode " + mode + " " +
                 "--agent-name \"" + safeName + "\" " +
                 "--base-model-id \"" + spec.StudentHfRepoId + "\" " +
                 "--dataset \"" + dsPath + "\" " +
@@ -746,10 +790,18 @@ namespace ACTU
             }, delegate(Process proc) { ActiveTrainerProc = proc; });
             ActiveTrainerProc = null;
 
+            if (CancelTrainRequested) return false;
             if (exitCode != 0)
             {
                 send("ERROR", 0, lastStep, initialEst.PlannedSteps, lastLoss, 0,
                     "[ERROR] Neural training process exited with code " + exitCode + ". Check log lines above.");
+                return false;
+            }
+
+            string trainedFile = mode == "scratch" ? foundScratchPt : foundLoraGguf;
+            if (string.IsNullOrEmpty(trainedFile) || !File.Exists(trainedFile))
+            {
+                send("ERROR", 0, lastStep, initialEst.PlannedSteps, lastLoss, 0, "[ERROR] Training did not produce a model file.");
                 return false;
             }
 

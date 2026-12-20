@@ -96,11 +96,14 @@ namespace ACTU
 
                 {
 
-                    string output = p.StandardOutput.ReadToEnd();
-
-                    p.WaitForExit(timeoutMs);
-
-                    return output;
+                    var output = p.StandardOutput.ReadToEndAsync();
+                    p.BeginErrorReadLine();
+                    if (!p.WaitForExit(timeoutMs) || !output.Wait(timeoutMs))
+                    {
+                        if (!p.HasExited) p.Kill();
+                        return "";
+                    }
+                    return output.Result;
 
                 }
 

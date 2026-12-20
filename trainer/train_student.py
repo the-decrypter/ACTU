@@ -1,17 +1,9 @@
 #!/usr/bin/env python3
-"""
-ACTU v5.6.1 - Production Local Neural Weight Trainer (Windows + CUDA RTX 3070/40xx/50xx)
-Features:
-  - Auto-heals trainer-venv (tiktoken, sentencepiece, protobuf, blobfile, gguf, pyyaml)
-  - 3-tier bulletproof tokenizer loader (works on transformers 4.x and 5.x)
-  - Assistant-Only Loss Masking (-100 on prompt tokens so weights learn answers, not system prompts)
-  - PagedAdamW8bit for 4-bit QLoRA (75% lower optimizer VRAM on 8GB GPUs) + Fused AdamW for micro bf16
-  - Cosine LR schedule with 10% warmup + TF32 Ampere Tensor Core acceleration
-  - Downloads BOTH convert_lora_to_gguf.py AND convert_hf_to_gguf.py from ggml-org/llama.cpp
-  - Verifies the exported <Agent>-lora.gguf header before finishing
-"""
+"""ACTU local QLoRA and from-scratch neural weight trainer."""
 import argparse
 import json
+from importlib.metadata import PackageNotFoundError, version
+from pathlib import Path
 import math
 import os
 import random
@@ -26,87 +18,47 @@ def emit(phase, step, total, loss, eta_sec, msg=""):
     print(line, flush=True)
 
 
-def ensure_runtime_packages():
-    """Auto-heals trainer-venv by installing any missing tokenizer or GGUF export packages."""
-    checks = [
-        ("tiktoken", "tiktoken"),
-        ("sentencepiece", "sentencepiece"),
-        ("google.protobuf", "protobuf"),
-        ("blobfile", "blobfile"),
-        ("gguf", "gguf"),
-        ("yaml", "pyyaml"),
-    ]
-    missing = []
-    for mod, pkg in checks:
+def check_environment(mode, require_bitsandbytes=False):
+    import torch
+
+    if mode == "scratch":
+        return
+
+    requirements = Path(__file__).with_name("requirements.txt").read_text(encoding="utf-8").splitlines()
+    if require_bitsandbytes:
+        requirements.append("bitsandbytes==0.46.1")
+    for line in requirements:
+        if not line or line.startswith("#"):
+            continue
+        package, expected = line.split("==")
         try:
-            __import__(mod)
-        except Exception:
-            missing.append(pkg)
-    if missing:
-        print(f"[TRAINER] Auto-installing missing tokenizer/GGUF packages: {', '.join(missing)}...", flush=True)
-        res = subprocess.run([sys.executable, "-m", "pip", "install", "--quiet"] + missing, capture_output=True, text=True)
-        if res.returncode != 0:
-            print(f"[TRAINER] pip note: {res.stderr[-400:]}", flush=True)
-        else:
-            print("[TRAINER] All tokenizer & GGUF export dependencies verified.", flush=True)
+            installed = version(package)
+        except PackageNotFoundError:
+            installed = "missing"
+        if installed != expected:
+            raise RuntimeError(f"{package} must be {expected} (found {installed}).")
+
+    from gguf.vocab import MistralTokenizerType
+    from peft import get_peft_model
+    from transformers import AutoModelForCausalLM, AutoTokenizer
 
 
 def load_tokenizer_safe(model_id):
-    """3-tier bulletproof tokenizer loader immune to transformers 5.x fast-conversion crashes."""
-    from transformers import AutoTokenizer, PreTrainedTokenizerFast
-    from huggingface_hub import hf_hub_download
+    from transformers import AutoTokenizer
 
-    # Tier 1: Standard AutoTokenizer
     try:
-        tok = AutoTokenizer.from_pretrained(model_id, trust_remote_code=True)
-        if tok.pad_token is None:
-            tok.pad_token = tok.eos_token
-        return tok
-    except Exception as e1:
-        print(f"[TRAINER] AutoTokenizer fast path note ({e1}); trying direct tokenizer.json loader...", flush=True)
+        tokenizer = AutoTokenizer.from_pretrained(model_id, use_fast=True)
+    except (OSError, ValueError):
+        if Path(model_id).is_dir():
+            raise
+        print(f"[TRAINER] Refreshing tokenizer files for {model_id} from Hugging Face...", flush=True)
+        tokenizer = AutoTokenizer.from_pretrained(model_id, use_fast=True, force_download=True)
 
-    # Tier 2: Direct tokenizer.json -> PreTrainedTokenizerFast
-    try:
-        tok_json = hf_hub_download(repo_id=model_id, filename="tokenizer.json")
-        cfg_json = {}
-        try:
-            cfg_path = hf_hub_download(repo_id=model_id, filename="tokenizer_config.json")
-            with open(cfg_path, "r", encoding="utf-8") as cf:
-                cfg_json = json.load(cf)
-        except Exception:
-            cfg_json = {}
-
-        def _tok_str(val):
-            if isinstance(val, dict):
-                return val.get("content")
-            return val if isinstance(val, str) else None
-
-        kwargs = {"tokenizer_file": tok_json}
-        for k in ("bos_token", "eos_token", "unk_token", "pad_token"):
-            v = _tok_str(cfg_json.get(k))
-            if v:
-                kwargs[k] = v
-        if cfg_json.get("chat_template"):
-            kwargs["chat_template"] = cfg_json["chat_template"]
-
-        tok = PreTrainedTokenizerFast(**kwargs)
-        if tok.eos_token is None:
-            for cand in ("<|im_end|>", "<|eot_id|>", "</s>", "<|endoftext|>"):
-                if cand in tok.get_vocab():
-                    tok.eos_token = cand
-                    break
-        if tok.pad_token is None:
-            tok.pad_token = tok.eos_token or "<|endoftext|>"
-        print(f"[TRAINER] Loaded tokenizer cleanly via direct tokenizer.json ({model_id}).", flush=True)
-        return tok
-    except Exception as e2:
-        print(f"[TRAINER] Direct tokenizer.json note ({e2}); trying slow tokenizer...", flush=True)
-
-    # Tier 3: Slow tokenizer fallback
-    tok = AutoTokenizer.from_pretrained(model_id, use_fast=False, trust_remote_code=True)
-    if tok.pad_token is None:
-        tok.pad_token = tok.eos_token
-    return tok
+    if tokenizer.eos_token is None:
+        raise RuntimeError(f"The tokenizer for {model_id} is missing its end-of-sequence token.")
+    if tokenizer.pad_token is None:
+        tokenizer.pad_token = tokenizer.eos_token
+    return tokenizer
 
 
 def detect_lora_target_modules(model, mode):
@@ -125,7 +77,7 @@ def detect_lora_target_modules(model, mode):
 
 def load_jsonl(path):
     rows = []
-    with open(path, "r", encoding="utf-8") as f:
+    with open(path, "r", encoding="utf-8-sig") as f:
         for line in f:
             line = line.strip()
             if not line:
@@ -140,16 +92,44 @@ def load_jsonl(path):
 
 
 def ensure_llama_cpp_converters():
-    """Downloads BOTH convert_lora_to_gguf.py AND its required sibling convert_hf_to_gguf.py!"""
-    cache_dir = os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")), "ACTU", "trainer-cache")
-    os.makedirs(cache_dir, exist_ok=True)
-    base_raw = "https://raw.githubusercontent.com/ggml-org/llama.cpp/master/"
-    for fn in ("convert_hf_to_gguf.py", "convert_lora_to_gguf.py"):
-        dest = os.path.join(cache_dir, fn)
-        if not os.path.exists(dest) or os.path.getsize(dest) < 4000:
-            print(f"[EXPORT] Downloading official ggml-org/llama.cpp {fn}...", flush=True)
-            urllib.request.urlretrieve(base_raw + fn, dest)
-    return cache_dir, os.path.join(cache_dir, "convert_lora_to_gguf.py")
+    release = "b6500"
+    cache_dir = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "ACTU" / "trainer-cache" / release
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    base_url = f"https://raw.githubusercontent.com/ggml-org/llama.cpp/{release}"
+    for filename in ("convert_hf_to_gguf.py", "convert_lora_to_gguf.py"):
+        dest = cache_dir / filename
+        if not dest.is_file() or dest.stat().st_size < 4000:
+            print(f"[EXPORT] Downloading llama.cpp {release} {filename}...", flush=True)
+            partial = dest.with_suffix(".part")
+            try:
+                with urllib.request.urlopen(f"{base_url}/{filename}", timeout=30) as source:
+                    partial.write_bytes(source.read())
+                if partial.stat().st_size < 4000:
+                    raise RuntimeError(f"Incomplete converter download: {filename}")
+                partial.replace(dest)
+            finally:
+                partial.unlink(missing_ok=True)
+    return cache_dir / "convert_lora_to_gguf.py"
+
+
+def preflight(args):
+    from transformers import AutoConfig
+
+    print(f"[TRAINER] Checking tokenizer and base configuration for {args.base_model_id}...", flush=True)
+    tokenizer = load_tokenizer_safe(args.base_model_id)
+    if not tokenizer.encode("ACTU trainer check", add_special_tokens=False):
+        raise RuntimeError("The tokenizer returned no tokens for a test prompt.")
+    config = AutoConfig.from_pretrained(args.base_model_id)
+    converter = ensure_llama_cpp_converters()
+    result = subprocess.run(
+        [sys.executable, "-c",
+         "import sys; from convert_hf_to_gguf import ModelBase; ModelBase.from_model_architecture(sys.argv[1])",
+         config.architectures[0]],
+        cwd=converter.parent,
+    )
+    if result.returncode != 0:
+        raise RuntimeError("The llama.cpp exporter could not load or does not support this student model.")
+    print("[OK] Student tokenizer and GGUF exporter passed preflight.", flush=True)
 
 
 def build_interleaved_curriculum(rows):
@@ -198,22 +178,18 @@ def build_masked_sample(tokenizer, system_prompt, instruction, output, max_seq_l
         full_txt = f"{prompt_txt}{output}{tokenizer.eos_token or ''}"
 
     p_ids = tokenizer(prompt_txt, truncation=True, max_length=max_seq_len, add_special_tokens=False)["input_ids"]
-    f_enc = tokenizer(full_txt, truncation=True, max_length=max_seq_len, return_tensors="pt")
+    f_enc = tokenizer(full_txt, truncation=True, max_length=max_seq_len, return_tensors="pt", add_special_tokens=False)
     input_ids = f_enc["input_ids"]
     seq_len = input_ids.shape[1]
-    if seq_len < 6:
+    if seq_len < 6 or len(p_ids) >= seq_len:
         return None
 
     labels = input_ids.clone()
-    mask_len = min(len(p_ids), seq_len - 2)
-    if mask_len > 0:
-        labels[:, :mask_len] = -100
+    labels[:, :len(p_ids)] = -100
     return input_ids, labels
 
 
 def run_qlora_training(args):
-    ensure_runtime_packages()
-
     import torch
     from transformers import AutoModelForCausalLM, BitsAndBytesConfig
     from peft import LoraConfig, get_peft_model, prepare_model_for_kbit_training
@@ -253,7 +229,7 @@ def run_qlora_training(args):
                 args.base_model_id,
                 quantization_config=bnb_cfg,
                 device_map="auto",
-                trust_remote_code=True,
+                use_safetensors=True,
             )
             model = prepare_model_for_kbit_training(model, use_gradient_checkpointing=True)
             used_4bit = True
@@ -267,7 +243,7 @@ def run_qlora_training(args):
             args.base_model_id,
             torch_dtype=compute_dtype,
             device_map="auto",
-            trust_remote_code=True,
+            use_safetensors=True,
         )
         try:
             model.gradient_checkpointing_enable()
@@ -278,7 +254,7 @@ def run_qlora_training(args):
         model = AutoModelForCausalLM.from_pretrained(
             args.base_model_id,
             torch_dtype=torch.float32,
-            trust_remote_code=True,
+            use_safetensors=True,
         )
 
     if hasattr(model, "config"):
@@ -381,6 +357,7 @@ def run_qlora_training(args):
     peft_dir = os.path.join(args.output_dir, "peft_adapter")
     os.makedirs(peft_dir, exist_ok=True)
     model.save_pretrained(peft_dir)
+    model.config.save_pretrained(peft_dir)
     try:
         tokenizer.save_pretrained(peft_dir)
     except Exception:
@@ -392,30 +369,25 @@ def run_qlora_training(args):
         torch.cuda.empty_cache()
 
     emit("CONVERTING_GGUF", total_steps, total_steps, 0.0, 20, "Converting trained LoRA weights to native GGUF...")
-    cache_dir, conv_py = ensure_llama_cpp_converters()
-    gguf_out = os.path.join(args.output_dir, f"{args.agent_name}-lora.gguf")
+    conv_py = ensure_llama_cpp_converters()
+    gguf_out = Path(args.output_dir).resolve() / f"{args.agent_name}-lora.gguf"
+    partial = gguf_out.with_suffix(".gguf.part")
     cmd = [
-        sys.executable, conv_py, peft_dir,
-        "--base-model-id", args.base_model_id,
-        "--outfile", gguf_out,
+        sys.executable, str(conv_py), str(Path(peft_dir).resolve()),
+        "--base", str(Path(peft_dir).resolve()),
+        "--outfile", str(partial),
         "--outtype", "f16",
     ]
-    env = os.environ.copy()
-    env["PYTHONPATH"] = cache_dir + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
-    print(f"[EXPORT] Running: {' '.join(cmd)}", flush=True)
-    res = subprocess.run(cmd, capture_output=True, text=True, cwd=cache_dir, env=env)
-    if res.stdout:
-        print(res.stdout[-1500:], flush=True)
-    if res.returncode != 0:
-        print(res.stderr[-2000:], flush=True)
-        raise RuntimeError(f"convert_lora_to_gguf.py failed with code {res.returncode}")
-
-    # Verify exported GGUF header magic bytes before reporting DONE
-    if not os.path.exists(gguf_out) or os.path.getsize(gguf_out) < 1024:
-        raise RuntimeError(f"Exported LoRA GGUF missing or empty: {gguf_out}")
-    with open(gguf_out, "rb") as gf:
-        if gf.read(4) != b"GGUF":
-            raise RuntimeError(f"Exported file does not have a valid GGUF header: {gguf_out}")
+    try:
+        subprocess.run(cmd, cwd=conv_py.parent, check=True)
+        if not partial.is_file() or partial.stat().st_size < 1024:
+            raise RuntimeError(f"Exported LoRA GGUF missing or empty: {partial}")
+        with partial.open("rb") as exported:
+            if exported.read(4) != b"GGUF":
+                raise RuntimeError(f"Exported file does not have a valid GGUF header: {partial}")
+        partial.replace(gguf_out)
+    finally:
+        partial.unlink(missing_ok=True)
     print(f"[EXPORT] Verified valid GGUF LoRA ({os.path.getsize(gguf_out) / (1024*1024):.2f} MB): {gguf_out}", flush=True)
 
     emit("DONE", total_steps, total_steps, 0.0, 0, f"REAL TRAINED WEIGHTS READY: {gguf_out}")
@@ -506,10 +478,14 @@ def run_scratch_baby_gpt(args):
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--mode", choices=["qlora", "scratch"], default="qlora")
-    p.add_argument("--agent-name", required=True)
+    setup = p.add_mutually_exclusive_group()
+    setup.add_argument("--check-environment", action="store_true")
+    setup.add_argument("--preflight", action="store_true")
+    p.add_argument("--require-bitsandbytes", action="store_true")
+    p.add_argument("--agent-name")
     p.add_argument("--base-model-id", default="Qwen/Qwen2.5-1.5B-Instruct")
-    p.add_argument("--dataset", required=True)
-    p.add_argument("--output-dir", required=True)
+    p.add_argument("--dataset")
+    p.add_argument("--output-dir")
     p.add_argument("--system-prompt", default="You are a custom local AI.")
     p.add_argument("--epochs", type=int, default=3)
     p.add_argument("--max-steps", type=int, default=80)
@@ -520,6 +496,18 @@ def main():
     p.add_argument("--max-seq-len", type=int, default=512)
     p.add_argument("--target-modules", choices=["all", "attn"], default="all")
     args = p.parse_args()
+
+    if args.check_environment:
+        check_environment(args.mode, args.require_bitsandbytes)
+        print("ACTU_TRAINER_READY", flush=True)
+        return
+    if args.preflight:
+        check_environment(args.mode)
+        if args.mode == "qlora":
+            preflight(args)
+        return
+    if not all((args.agent_name, args.dataset, args.output_dir)):
+        p.error("training requires --agent-name, --dataset and --output-dir")
 
     os.makedirs(args.output_dir, exist_ok=True)
     if args.mode == "scratch":
