@@ -64,7 +64,7 @@ is the starting point for an RTX 3070 with 8 GB of VRAM.
 
 ### Focused web research in 02 Knowledge Scraper
 
-Keep **Focused web search and full page passages** enabled. Enter a topic such
+Choose **Focused Web Search (full-page passages)** under **Scraper strategy** for this workflow. **Classic crawler (pre-5.8.5)** is the default and uses the individual source switches. Enter a topic such
 as **build a complete website with HTML, CSS, and JavaScript**, or supply public
 documentation URLs. ACTU builds a plan of up to 1,000 searches, opens public
 results, and queues readable passages with source links. Use **+ Queue** to

@@ -65,6 +65,7 @@ namespace ACTU
         // 02 LIVE RESEARCH Controls
         protected TextBox rDomain, rSeedUrls, rInjectTopic;
         protected ComboBox rTeacher, rFilter;
+        private ComboBox rCrawlerStrategy;
         protected Slider rMaxItemsSlider, rMinutes, rCapMb, rAccSlider, rWorkersSlider, rBandwidthSlider;
         protected ComboBox rModeCombo;
         protected CheckBox rAutoAcceptChk, rUnlimitedChk, rWorldModeChk, rEnglishOnlyChk, rBulkStreamsChk, rCommonCrawlChk, rFollowOutboundChk, rWeb, rWiki, rWikiRand, rSimpleWiki, rSo, rGh, rArxiv, rHn, rReddit, rDevTo, rWikibooks, rCrossref, rBooks, rWikt;
@@ -1049,7 +1050,7 @@ namespace ACTU
         {
             if (tEstLbl == null || tStudent == null || tStops == null || tIncRes == null || tReuseCurriculum == null || tCWeb == null || tBadCustom == null) return;
             TrainingEstimate est = ForgeEngine.EstimateTrainingBreakdown(CollectTrainerSpec(), HW);
-            tEstLbl.Text = est.SummaryText + "  |  Saved training pairs: " + (ResearchEngine.SavedPairs < 0 ? "CountingÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦" : ResearchEngine.SavedPairs.ToString("N0"));
+            tEstLbl.Text = est.SummaryText + "  |  Saved training pairs: " + (ResearchEngine.SavedPairs < 0 ? "CountingÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â¦" : ResearchEngine.SavedPairs.ToString("N0"));
         }
 
         private void StartRealTraining()
@@ -1091,6 +1092,13 @@ namespace ACTU
             rFolderLbl.SetResourceReference(TextBlock.ForegroundProperty, "MutedBrush");
             left.Children.Add(rFolderLbl);
 
+            rCrawlerStrategy = MakeCombo(new[]
+            {
+                "Classic crawler (pre-5.8.5)",
+                "Focused Web Search (full-page passages)"
+            }, 0);
+            left.Children.Add(WpfTheme.Field("Scraper strategy", rCrawlerStrategy));
+
             rDomain = new TextBox { Text = "Everything in the World (Science, Coding, History, Hardware, Math, Language)" };
             left.Children.Add(WpfTheme.Field("What To Scrape (Any Topic, Comma List, or 'Everything')", rDomain));
 
@@ -1108,8 +1116,6 @@ namespace ACTU
             rAutoAcceptChk.Unchecked += new RoutedEventHandler(delegate(object s, RoutedEventArgs e) { ResearchEngine.AutoAcceptKnowledge = false; });
             left.Children.Add(rFollowOutboundChk); left.Children.Add(rCommonCrawlChk); left.Children.Add(rBulkStreamsChk); left.Children.Add(rWorldModeChk); left.Children.Add(rEnglishOnlyChk); left.Children.Add(rUnlimitedChk); left.Children.Add(rAutoAcceptChk);
 
-            CheckBox webFocused = new CheckBox { Content = "Focused web search and full page passages", IsChecked = true };
-            left.Children.Add(webFocused);
             CheckBox continuous = new CheckBox { Content = "Run until stopped (respect storage cap)", IsChecked = true };
             CheckBox scheduledVerify = new CheckBox { Content = "Run selected verifier every 5 hours", IsChecked = true };
             CheckBox seedDataset = new CheckBox { Content = "Seed an empty corpus with starter examples", IsChecked = true };
@@ -1174,6 +1180,14 @@ namespace ACTU
             left.Children.Add(rReddit); left.Children.Add(rDevTo); left.Children.Add(rWikibooks); left.Children.Add(rCrossref);
             left.Children.Add(rBooks); left.Children.Add(rWikt);
 
+            CheckBox[] classicSources = { rCommonCrawlChk, rBulkStreamsChk, rWorldModeChk, rFollowOutboundChk,
+                rWiki, rWikiRand, rSimpleWiki, rWeb, rSo, rGh, rArxiv, rHn, rReddit, rDevTo, rWikibooks, rCrossref, rBooks, rWikt };
+            rCrawlerStrategy.SelectionChanged += delegate
+            {
+                bool classic = rCrawlerStrategy.SelectedIndex == 0;
+                foreach (CheckBox source in classicSources) source.IsEnabled = classic;
+            };
+
             rStartBtn = WpfTheme.Btn("Start research", "PrimaryBtn");
             rStartBtn.Padding = new Thickness(12, 10, 12, 10); rStartBtn.Margin = new Thickness(0, 0, 0, 8);
             rStartBtn.Click += new RoutedEventHandler(delegate(object s, RoutedEventArgs e)
@@ -1184,7 +1198,7 @@ namespace ACTU
                 ResearchEngine.StartTimedScrape(
                     rDomain.Text, rSeedUrls.Text, (rFollowOutboundChk.IsChecked == true), (rCommonCrawlChk.IsChecked == true), (int)Math.Round(rBandwidthSlider.Value),
                     (rUnlimitedChk.IsChecked == true), (int)Math.Round(rMaxItemsSlider.Value),
-                    (int)Math.Round(rMinutes.Value), continuous.IsChecked == true, scheduledVerify.IsChecked == true, seedDataset.IsChecked == true, webFocused.IsChecked == true, (int)Math.Round(rCapMb.Value),
+                    (int)Math.Round(rMinutes.Value), continuous.IsChecked == true, scheduledVerify.IsChecked == true, seedDataset.IsChecked == true, rCrawlerStrategy.SelectedIndex == 1, (int)Math.Round(rCapMb.Value),
                     (int)Math.Round(rWorkersSlider.Value), modeKey, (rAutoAcceptChk.IsChecked == true),
                     (rWorldModeChk.IsChecked == true), (rEnglishOnlyChk.IsChecked == true), (rBulkStreamsChk.IsChecked == true),
                     rWeb.IsChecked == true, rWiki.IsChecked == true, rWikiRand.IsChecked == true, rSimpleWiki.IsChecked == true,
@@ -1262,7 +1276,7 @@ namespace ACTU
             Grid statsGrid = new Grid();
             for (int c = 0; c < 6; c++) statsGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             statsGrid.Children.Add(MakeStatCell6("THIS SCRAPE", "0 docs", out rsScraped, 0, "InkBrush"));
-            statsGrid.Children.Add(MakeStatCell6("SAVED / PENDING", "CountingÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦", out rsVer, 1, "OkBrush"));
+            statsGrid.Children.Add(MakeStatCell6("SAVED / PENDING", "CountingÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â¦", out rsVer, 1, "OkBrush"));
             statsGrid.Children.Add(MakeStatCell6("LIVE SPEED", "0 /sec", out rsSpeed, 2, "WarnBrush"));
             statsGrid.Children.Add(MakeStatCell6("TIME REMAINING", "--", out rsTimeRem, 3, "SignalBrush"));
             statsGrid.Children.Add(MakeStatCell6("CAP REMAINING", "500 MB", out rsCapRem, 4, "InfoBrush"));
@@ -1345,7 +1359,7 @@ namespace ACTU
                 ? ("AI Check " + vDone + "/" + vTot)
                 : (sessScr.ToString("N0") + " docs this run");
             long saved = ResearchEngine.SavedPairs, queued = ResearchEngine.QueuedDocs;
-            rsVer.Text = saved < 0 || queued < 0 ? "CountingÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦" : saved.ToString("N0") + " / " + queued.ToString("N0");
+            rsVer.Text = saved < 0 || queued < 0 ? "CountingÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â¦" : saved.ToString("N0") + " / " + queued.ToString("N0");
             rsSpeed.Text = dps.ToString("F0", CultureInfo.InvariantCulture) + "/s | " + liveMbps.ToString("F0", CultureInfo.InvariantCulture) + " Mbps";
             int vEta = snap.ContainsKey("verify_eta_sec") ? (int)snap["verify_eta_sec"] : 0;
             rsTimeRem.Text = running ? (phase == "AI_VERIFYING" ? ("AI ETA " + Theme.FormatSeconds(vEta)) : Theme.FormatSeconds(remSec)) : ((ResearchEngine.UnlimitedUntilTimeLimit ? "UNLIMITED" : (maxIt + " items")) + " / " + ResearchEngine.ScrapeMinutesBudget + "m");
@@ -1356,11 +1370,12 @@ namespace ACTU
 
             rActivityLbl.Text = (running ? ("[" + phase + "] ") : "[READY] ") + snap["activity"];
             rStartBtn.IsEnabled = !running;
+            rCrawlerStrategy.IsEnabled = !running;
             rVerifyNowBtn.IsEnabled = !running || (ResearchEngine.CanVerifyDuringScrape && phase != "AI_VERIFYING");
             rPauseBtn.IsEnabled = running; rPauseBtn.Content = paused ? "Resume" : "Pause";
             rStopBtn.IsEnabled = running;
 
-            NavResBadge.Text = saved < 0 ? "ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦" : saved.ToString("N0");
+            NavResBadge.Text = saved < 0 ? "ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â¦" : saved.ToString("N0");
             NavResBadge.SetResourceReference(TextBlock.ForegroundProperty, running ? "OkBrush" : "MutedBrush");
 
 

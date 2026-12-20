@@ -68,6 +68,7 @@ namespace ACTU
         private static readonly HashSet<string> SeenWebPages = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private static int _verifyNow;
         public static bool CanVerifyDuringScrape { get; private set; }
+        public static bool IsFocusedWebRun { get; private set; }
         public static void QueueVerificationNow() { Interlocked.Exchange(ref _verifyNow, 1); }
 
         private static readonly SemaphoreSlim SearchSlots = new SemaphoreSlim(2);
@@ -693,6 +694,7 @@ namespace ACTU
             lock (WebLookupLock) { SeenWebPages.Clear(); }
 
             IsRunning = true;
+            IsFocusedWebRun = webFocused;
             IsPaused = false;
             StopRequested = false;
             CurrentPhase = "SCRAPING";
@@ -762,6 +764,7 @@ namespace ACTU
                 finally
                 {
                     CanVerifyDuringScrape = false;
+                    IsFocusedWebRun = false;
                     IsRunning = false; IsPaused = false; RemainingSeconds = 0;
                     if (CurrentPhase != "DONE") CurrentPhase = "DONE";
                     SaveFeedToDiskThrottled(true);
@@ -961,9 +964,9 @@ namespace ACTU
                         {
                             if (TotalScrapedBytes >= capBytes) { Interlocked.Exchange(ref phase1Done, 1); break; }
                             ResearchFactItem item = harvested[i];
-                            if (EnforceEnglishOnly && item.SourceType != "WEB" && !IsFluentEnglish(item.Snippet)) continue;
+                            if (EnforceEnglishOnly && (!webFocused || item.SourceType != "WEB") && !IsFluentEnglish(item.Snippet)) continue;
 
-                            string dedupeKey = item.SourceType == "WEB" ? item.Url : (!string.IsNullOrEmpty(item.Title) ? item.Title : item.Url);
+                            string dedupeKey = webFocused && item.SourceType == "WEB" ? item.Url : (!string.IsNullOrEmpty(item.Title) ? item.Title : item.Url);
                             bool acceptedSlot = false;
                             lock (SyncLock)
                             {
@@ -989,7 +992,7 @@ namespace ACTU
                                 item.Status = "HARVESTED";
                                 item.VerifyReason = "Scraped fast -- staged for Phase 2 Local AI Truth Verification...";
                                 Interlocked.Add(ref _sessionBytes, item.Snippet.Length);
-                                if (AppendPendingVerifyItem(item) && item.SourceType == "WEB")
+                                if (AppendPendingVerifyItem(item) && webFocused && item.SourceType == "WEB")
                                 {
                                     try
                                     {
@@ -1725,7 +1728,7 @@ namespace ACTU
             if (useWikibooks)  tasks.Add(delegate() { merge(FetchMediaWikiBatch("https://en.wikibooks.org/w/api.php", "WIKIBOOKS", "https://en.wikibooks.org/wiki/", query, 12)); });
             if (useWikt)       tasks.Add(delegate() { merge(FetchMediaWikiBatch("https://en.wiktionary.org/w/api.php", "WIKTIONARY", "https://en.wiktionary.org/wiki/", query, 12)); });
             if (useSO)         tasks.Add(delegate() { merge(FetchStackOverflow(query, 20)); });
-            if (useWeb)        tasks.Add(delegate() { merge(FetchWebArticlesParallel(query, 10)); });
+            if (useWeb)        tasks.Add(delegate() { merge(FetchClassicWebArticlesParallel(query, 10)); });
             if (useGH)         tasks.Add(delegate() { merge(FetchGitHubReadmesParallel(query, 6)); });
             if (useArxiv)      tasks.Add(delegate() { merge(FetchArxivPapers(query, 25)); });
             if (useHN)         tasks.Add(delegate() { merge(FetchHackerNewsParallel(query, 6)); });
@@ -1923,7 +1926,7 @@ namespace ACTU
             {
                 if (!IsPublicWebUri(finalUrl)) return "";
                 HttpWebRequest req = (HttpWebRequest)WebRequest.Create(finalUrl);
-                req.UserAgent = "ACTU Research/5.8.5";
+                req.UserAgent = "ACTU Research/" + Theme.AppVersion;
                 req.Accept = "text/html, text/plain, application/xhtml+xml";
                 req.AllowAutoRedirect = false;
                 req.Timeout = 5000;
@@ -2005,6 +2008,9 @@ namespace ACTU
                 links["https://developer.mozilla.org/en-US/docs/Learn_web_development/Getting_started/Your_first_website"] = "Your first website";
                 links["https://developer.mozilla.org/en-US/docs/Learn_web_development/Core/Structuring_content"] = "Structuring web content";
                 links["https://developer.mozilla.org/en-US/docs/Learn_web_development/Core/Styling_basics"] = "CSS styling basics";
+                links["https://developer.mozilla.org/en-US/docs/Learn_web_development/Core/Scripting"] = "JavaScript scripting";
+                links["https://developer.mozilla.org/en-US/docs/Learn_web_development/Core/CSS_layout"] = "CSS layout";
+                links["https://developer.mozilla.org/en-US/docs/Learn_web_development/Core/Accessibility"] = "Web accessibility";
             }
             if (links.Count == 0 && !StopRequested && SearchSlots.Wait(3000))
             {
@@ -2096,6 +2102,42 @@ namespace ACTU
                 finally { hostSlot.Release(); }
             }
             return result;
+        }
+
+        private static List<ResearchFactItem> FetchClassicWebArticlesParallel(string query, int limit)
+        {
+            List<ResearchFactItem> list = new List<ResearchFactItem>();
+            object lLock = new object();
+            try
+            {
+                string html = HttpGet("https://html.duckduckgo.com/html/?q=" + Uri.EscapeDataString(query), 4500);
+                MatchCollection mc = Regex.Matches(html, @"class=""result__a""[^>]*href=""([^""]+)""[^>]*>(.*?)</a>", RegexOptions.Singleline | RegexOptions.IgnoreCase);
+                List<Action> fetches = new List<Action>();
+                foreach (Match m in mc)
+                {
+                    if (fetches.Count >= limit) break;
+                    string rawHref = WebUtility.HtmlDecode(m.Groups[1].Value);
+                    string url = rawHref.Contains("uddg=") ? Uri.UnescapeDataString(Regex.Match(rawHref, @"uddg=([^&]+)").Groups[1].Value) : (rawHref.StartsWith("//") ? "https:" + rawHref : rawHref);
+                    if (string.IsNullOrEmpty(url) || !url.StartsWith("http")) continue;
+                    string title = ToolsAndMemory.StripHtml(m.Groups[2].Value);
+                    fetches.Add(delegate()
+                    {
+                        try
+                        {
+                            Uri destination;
+                            if (!Uri.TryCreate(url, UriKind.Absolute, out destination)) return;
+                            Uri final;
+                            string pageText = ToolsAndMemory.StripHtml(ReadWebPage(destination, out final));
+                            if (pageText.Length > 2800) pageText = pageText.Substring(0, 2800);
+                            if (pageText.Length > 160) lock (lLock) { list.Add(MakeItem("WEB", query, title, url, pageText)); }
+                        }
+                        catch { }
+                    });
+                }
+                RunParallelActions(fetches, 4000);
+            }
+            catch { }
+            lock (lLock) { return new List<ResearchFactItem>(list); }
         }
 
         private static List<ResearchFactItem> FetchGitHubReadmesParallel(string query, int limit)
@@ -2329,7 +2371,7 @@ namespace ACTU
                 List<ResearchFactItem> cross = new List<ResearchFactItem>();
                 if (useWiki) cross.AddRange(FetchMediaWikiBatch("https://en.wikipedia.org/w/api.php", "WIKI", "https://en.wikipedia.org/wiki/", ddQuery, 2));
                 if (useSO) cross.AddRange(FetchStackOverflow(ddQuery, 2));
-                if (useWeb || cross.Count < 2) cross.AddRange(FetchWebArticlesParallel(ddQuery, 2));
+                if (useWeb || cross.Count < 2) cross.AddRange(IsFocusedWebRun ? FetchWebArticlesParallel(ddQuery, 2) : FetchClassicWebArticlesParallel(ddQuery, 2));
 
                 for (int c = 0; c < cross.Count && c < 3; c++)
                 {
