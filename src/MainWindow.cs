@@ -366,7 +366,7 @@ namespace ACTU
             AddNavGroup(navStack, "System & Hardware");
             AddNavItem(navStack, "09", "Hardware", "Universal PC Specs & Skip-If-Installed Deps", "^9");
             AddNavItem(navStack, "10", "GPU Unlock", "Guided RTX / Ampere Tensor Unlock & USB", "RTX");
-            NavUpdBadge   = AddNavItem(navStack, "11", "Updates", "GitHub Releases Auto-Updater & Legacy Cleaner", "v5.4");
+            NavUpdBadge   = AddNavItem(navStack, "11", "Updates", "GitHub Releases Auto-Updater & Legacy Cleaner", "v5.4.1");
             AddNavGroup(navStack, "Pro Tools");
             NavApiBadge   = AddNavItem(navStack, "12", "Local API", "OpenAI-Compatible Local API Gateway", "OFF");
             AddNavItem(navStack, "13", "Agent Crew", "Multi-Agent Debate & Collaboration Studio", "CREW");
@@ -1028,7 +1028,7 @@ namespace ACTU
 
         protected void UpdateTrainingEstimate()
         {
-            if (tEstLbl == null || tStudent == null || tStops == null) return;
+            if (tEstLbl == null || tStudent == null || tStops == null || tIncRes == null || tCWeb == null || tBadCustom == null) return;
             TrainingEstimate est = ForgeEngine.EstimateTrainingBreakdown(CollectTrainerSpec(), HW);
             tEstLbl.Text = est.SummaryText + "  |  Verified Research Ready: " + ResearchEngine.StatVerified + " facts";
         }
