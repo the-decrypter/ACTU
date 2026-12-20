@@ -55,6 +55,7 @@ namespace ACTU
         public static string ResearchDir { get { return ToolsAndMemory.KnowledgeDir; } }
         public static string ScrapedDocsDir { get { return Path.Combine(ToolsAndMemory.KnowledgeDir, "Scraped"); } }
         public static string VerifiedDatasetPath { get { return Path.Combine(ToolsAndMemory.KnowledgeDir, "verified_dataset.jsonl"); } }
+        public static string PendingVerifyPath { get { return Path.Combine(ToolsAndMemory.KnowledgeDir, "pending_verify.jsonl"); } }
         public static string FeedCachePath { get { return Path.Combine(ToolsAndMemory.KnowledgeDir, "live_feed.json"); } }
 
         private static readonly object SyncLock = new object();
@@ -80,6 +81,10 @@ namespace ACTU
         public static volatile bool IsPaused = false;
         private static volatile bool StopRequested = false;
         private static Process ActiveMachProc = null;
+        private static Process ActiveVerifyProc = null;
+        private static int _verifyEtaSec = 0;
+        private static double _verifyDps = 0;
+        private static readonly object PendingFileLock = new object();
         private static int _machDocs = 0;
         private static long _machBytes = 0;
         private static double _machDps = 0;
@@ -88,12 +93,19 @@ namespace ACTU
         public static string CurrentPhase = "IDLE";
         public static string CurrentActivity = "Idle. Enable Bulk 100-Row Streams + 24-48 Threads for 50-200+ English docs/sec!";
         public static string ActiveDomain = "";
-        public static string ScrapeMode = "turbo_auto"; // "turbo_auto", "scrape_then_verify", "live_verify"
+        public static string ScrapeMode = "scrape_then_verify"; // "scrape_then_verify", "turbo_auto", "live_verify"
         public static bool AutoAcceptKnowledge = true;
         public static bool UnlimitedUntilTimeLimit = true;
         public static bool OmniscientWorldMode = true;
         public static bool EnforceEnglishOnly = true;
         public static bool UseBulkHighSpeedStreams = true;
+        public static bool UseCommonCrawlWet = true;
+        public static string TargetSeedUrls = "";
+        public static bool FollowOutboundLinks = true;
+        public static int MaxDownloadMbps = 300;
+        public static int MaxUploadMbps = 30;
+        private static double _machMbps = 0;
+        public static double LiveMbps = 0;
         public static int ParallelWorkers = 24;
         public static int MinAccuracyThreshold = 75;
 
@@ -443,8 +455,8 @@ namespace ACTU
                     { "saved_files", TotalSavedFiles }, { "used_mb", usedMb }, { "cap_mb", capMb },
                     { "rem_mb", remMb }, { "cap_pct", capPct }, { "drive_free_gb", DriveFreeGb },
                     { "elapsed_sec", ElapsedSeconds }, { "rem_sec", RemainingSeconds }, { "prog_pct", progPct },
-                    { "docs_per_sec", Math.Round(DocsPerSecond, 1) }, { "docs_per_min", Math.Round(DocsPerMinute, 1) },
-                    { "kb_per_sec", Math.Round(KbPerSecond, 1) }, { "items", latest }
+                    { "docs_per_sec", Math.Round(CurrentPhase == "AI_VERIFYING" ? _verifyDps : DocsPerSecond, 1) }, { "docs_per_min", Math.Round(DocsPerMinute, 1) }, { "verify_eta_sec", _verifyEtaSec },
+                    { "kb_per_sec", Math.Round(KbPerSecond, 1) }, { "live_mbps", Math.Round(LiveMbps, 1) }, { "items", latest }
                 };
             }
         }
@@ -521,13 +533,14 @@ namespace ACTU
             lock (DiskWriteLock) { ShardBuffer.Length = 0; JsonlBuffer.Length = 0; ShardItemCount = 0; CurrentShardIndex = 1; }
             try { if (Directory.Exists(ScrapedDocsDir)) Directory.Delete(ScrapedDocsDir, true); Directory.CreateDirectory(ScrapedDocsDir); } catch { }
             try { if (File.Exists(VerifiedDatasetPath)) File.Delete(VerifiedDatasetPath); } catch { }
+            try { if (File.Exists(PendingVerifyPath)) File.Delete(PendingVerifyPath); } catch { }
             RefreshStorageMetricsFull();
             SaveFeedToDiskThrottled(true);
             CurrentPhase = "IDLE";
             CurrentActivity = "Knowledge folder cleared.";
         }
 
-        public static void Stop() { StopRequested = true; IsPaused = false; try { if (ActiveMachProc != null && !ActiveMachProc.HasExited) ActiveMachProc.Kill(); } catch { } ActiveMachProc = null; }
+        public static void Stop() { StopRequested = true; IsPaused = false; try { if (ActiveMachProc != null && !ActiveMachProc.HasExited) ActiveMachProc.Kill(); } catch { } ActiveMachProc = null; try { if (ActiveVerifyProc != null && !ActiveVerifyProc.HasExited) ActiveVerifyProc.Kill(); } catch { } ActiveVerifyProc = null; }
         public static void SetPaused(bool p) { IsPaused = p; CurrentActivity = p ? "Paused by user." : "Resuming..."; }
 
         public static bool OverrideItemStatus(string id, string newStatus)
@@ -575,7 +588,7 @@ namespace ACTU
                         for (int i = 0; i < LiveFeed.Count; i++)
                             if (LiveFeed[i].Status == "HARVESTED" || LiveFeed[i].Status == "VERIFYING") pending.Add(LiveFeed[i]);
                     }
-                    if (pending.Count == 0) { CurrentPhase = "DONE"; CurrentActivity = "No pending items left to verify."; return; }
+                    if (pending.Count == 0 && !File.Exists(PendingVerifyPath)) { CurrentPhase = "DONE"; CurrentActivity = "No pending items left to verify."; return; }
                     RunPostScrapeAiVerification(pending, ActiveDomain, teacherFile, teacherUrl, useWiki, useSO, useWeb, gpuLayers);
                 }
                 catch (Exception ex) { CurrentActivity = "[ERROR] Verification stopped: " + ex.Message; }
@@ -586,6 +599,10 @@ namespace ACTU
 
         public static void StartTimedScrape(
             string broadDomain,
+            string seedUrls,
+            bool followOutbound,
+            bool useCommonCrawl,
+            int maxDownloadMbps,
             bool unlimitedItems,
             int maxItems,
             int durationMinutes,
@@ -632,6 +649,10 @@ namespace ACTU
             AutoAcceptKnowledge = autoAccept;
             EnforceEnglishOnly = englishOnly;
             UseBulkHighSpeedStreams = useBulkStreams;
+            UseCommonCrawlWet = useCommonCrawl;
+            TargetSeedUrls = (seedUrls ?? "").Trim();
+            FollowOutboundLinks = followOutbound;
+            MaxDownloadMbps = Math.Max(10, Math.Min(1000, maxDownloadMbps));
             ElapsedSeconds = 0;
             RemainingSeconds = ScrapeMinutesBudget * 60;
             Interlocked.Exchange(ref _sessionScraped, 0);
@@ -639,7 +660,7 @@ namespace ACTU
             Interlocked.Exchange(ref _sessionVerifyDone, 0);
             Interlocked.Exchange(ref _sessionVerifyTotal, 0);
             DocsPerSecond = 0; DocsPerMinute = 0; KbPerSecond = 0;
-            Interlocked.Exchange(ref _machDocs, 0); Interlocked.Exchange(ref _machBytes, 0); _machDps = 0; _machMbs = 0;
+            Interlocked.Exchange(ref _machDocs, 0); Interlocked.Exchange(ref _machBytes, 0); _machDps = 0; _machMbs = 0; _machMbps = 0; LiveMbps = 0;
 
             // Randomize starting cursor offsets slightly so repeated runs grab fresh slices of the world!
             Random rng = new Random();
@@ -698,7 +719,7 @@ namespace ACTU
 
             // Launch MACH JESUS Direct Parquet CDN + Multi-Core Arrow Subprocess (1,000 - 10,000+ English docs/sec!)
             Thread machThread = null;
-            if (useBulkStreams && ScrapeMode == "turbo_auto")
+            if ((useBulkStreams || UseCommonCrawlWet || !string.IsNullOrEmpty(TargetSeedUrls) || FollowOutboundLinks) && (ScrapeMode == "scrape_then_verify" || ScrapeMode == "turbo_auto"))
             {
                 machThread = new Thread(new ThreadStart(delegate()
                 {
@@ -727,6 +748,7 @@ namespace ACTU
                         DocsPerSecond = Math.Max(combinedDocs / secs, csharpDps + _machDps);
                         DocsPerMinute = DocsPerSecond * 60.0;
                         KbPerSecond = ((Interlocked.Read(ref _sessionBytes) + Interlocked.Read(ref _machBytes)) / 1024.0) / secs + (_machMbs * 1024.0);
+                        LiveMbps = Math.Max(_machMbps, (KbPerSecond * 8.0) / 1000.0);
 
                         if (ElapsedSeconds >= budgetSec || TotalScrapedBytes >= capBytes || _sessionScraped >= itemLimit)
                         {
@@ -810,9 +832,10 @@ namespace ACTU
                             if (postVerify)
                             {
                                 item.Status = "HARVESTED";
-                                item.VerifyReason = "Scraped fast -- queued for Phase 2 AI Truth Check...";
+                                item.VerifyReason = "Scraped fast -- staged for Phase 2 Local AI Truth Verification...";
                                 Interlocked.Add(ref _sessionBytes, item.Snippet.Length);
-                                lock (batchLock) { if (sessionBatch.Count < 5000) sessionBatch.Add(item); }
+                                AppendPendingVerifyItem(item);
+                                lock (batchLock) { if (sessionBatch.Count < 2000) sessionBatch.Add(item); }
                             }
                             else if (ScrapeMode == "turbo_auto")
                             {
@@ -852,7 +875,7 @@ namespace ACTU
             if (machThread != null) machThread.Join(3000);
             SaveFeedToDiskThrottled(true);
 
-            if (postVerify && !StopRequested && sessionBatch.Count > 0)
+            if (postVerify && !StopRequested && (File.Exists(PendingVerifyPath) || sessionBatch.Count > 0))
             {
                 RunPostScrapeAiVerification(sessionBatch, domain, teacherFile, teacherUrl, useWiki, useSO, useWeb, gpuLayers);
             }
@@ -906,12 +929,19 @@ namespace ACTU
                     "\"" + script + "\" " +
                     "--knowledge-dir \"" + ResearchDir + "\" " +
                     "--domain \"" + domain.Replace("\"", " ") + "\" " +
+                    "--seed-urls \"" + TargetSeedUrls.Replace("\"", " ").Replace("\r", " ").Replace("\n", ",") + "\" " +
+                    "--follow-outbound " + (FollowOutboundLinks ? "1" : "0") + " " +
+                    "--common-crawl " + (UseCommonCrawlWet ? "1" : "0") + " " +
+                    "--parquet " + (UseBulkHighSpeedStreams ? "1" : "0") + " " +
                     "--omniscient " + (worldMode ? "1" : "0") + " " +
                     "--english-only " + (englishOnly ? "1" : "0") + " " +
+                    "--stage-pending " + (ScrapeMode == "scrape_then_verify" ? "1" : "0") + " " +
                     "--minutes " + minutes + " " +
                     "--max-mb " + maxMb + " " +
                     "--max-items " + maxItems + " " +
-                    "--workers " + workers;
+                    "--workers " + Math.Max(8, ParallelWorkers) + " " +
+                    "--max-mbps " + MaxDownloadMbps + " " +
+                    "--upload-mbps " + MaxUploadMbps;
 
                 HardwareEngine.RunProcessStreamingCancellable(py, args, delegate(string raw)
                 {
@@ -933,6 +963,7 @@ namespace ACTU
                             else if (key == "dps") dps = HardwareEngine.ParseDbl(val);
                             else if (key == "mb") mb = HardwareEngine.ParseDbl(val);
                             else if (key == "mbs") mbs = HardwareEngine.ParseDbl(val);
+                            else if (key == "mbps") _machMbps = HardwareEngine.ParseDbl(val);
                             else if (key == "src") src = val;
                             else if (key == "title") title = val;
                             else if (key == "url") url = val;
@@ -947,25 +978,29 @@ namespace ACTU
                         _machDps = dps;
                         _machMbs = mbs;
 
+                        bool isStaged = (ScrapeMode == "scrape_then_verify");
                         if (deltaDocs > 0)
                         {
                             Interlocked.Add(ref StatHarvested, deltaDocs);
-                            Interlocked.Add(ref StatVerified, deltaDocs);
+                            if (isStaged) Interlocked.Add(ref StatPending, deltaDocs);
+                            else Interlocked.Add(ref StatVerified, deltaDocs);
                         }
 
                         if (!string.IsNullOrEmpty(title))
                         {
-                            ResearchFactItem sample = MakeItem(src, worldMode ? "MACH Parquet World" : domain, title, url, snip);
-                            sample.Status = "VERIFIED";
-                            sample.AccuracyScore = 96;
-                            sample.VerifyReason = "MACH JESUS Parquet Stream (" + Math.Round(dps, 0) + " docs/sec | " + Math.Round(mbs, 1) + " MB/s Wi-Fi)";
+                            ResearchFactItem sample = MakeItem(src, worldMode ? "300M Web/Bulk Stream" : domain, title, url, snip);
+                            sample.Status = isStaged ? "HARVESTED" : "VERIFIED";
+                            sample.AccuracyScore = isStaged ? 0 : 96;
+                            sample.VerifyReason = isStaged
+                                ? ("Phase 1 Scraped (" + Math.Round(dps, 0) + "/s | " + Math.Round(_machMbps, 0) + " Mbps) -- awaiting Phase 2 Local AI Check")
+                                : ("Turbo Auto-Accepted (" + Math.Round(dps, 0) + "/s | " + Math.Round(_machMbps, 0) + " Mbps)");
                             lock (SyncLock)
                             {
                                 LiveFeed.Add(sample);
                                 if (LiveFeed.Count > 600) LiveFeed.RemoveAt(0);
                             }
                         }
-                        CurrentActivity = "[MACH JESUS] " + (docs + _sessionScraped) + " docs | " + Math.Round(DocsPerSecond, 0) + " docs/sec | " + Math.Round(mbs, 1) + " MB/s CDN | " + Theme.FormatSeconds(RemainingSeconds) + " left";
+                        CurrentActivity = "[300M FIREHOSE] " + (docs + _sessionScraped) + " docs | " + Math.Round(DocsPerSecond, 0) + " docs/sec | " + Math.Round(_machMbps, 1) + " Mbps (" + Math.Round(mbs, 1) + " MB/s) | " + Theme.FormatSeconds(RemainingSeconds) + " left";
                     }
                 }, delegate(Process p) { ActiveMachProc = p; });
                 ActiveMachProc = null;
@@ -1182,11 +1217,37 @@ namespace ACTU
             return sb.ToString();
         }
 
-        private static bool BootTeacherModel(string teacherFile, string teacherUrl, int gpuLayers)
+        private static void AppendPendingVerifyItem(ResearchFactItem it)
         {
             try
             {
-                CurrentActivity = "[PHASE 2: AI VERIFIER] Loading local AI model (" + teacherFile + ") to confirm truth...";
+                JavaScriptSerializer ser = new JavaScriptSerializer();
+                Dictionary<string, object> row = new Dictionary<string, object>
+                {
+                    { "source", it.SourceType },
+                    { "title", it.Title },
+                    { "url", it.Url },
+                    { "snippet", it.Snippet },
+                    { "q", it.DistilledQuestion ?? "" },
+                    { "a", it.DistilledAnswer ?? "" },
+                    { "folder", "Verified_Shards" }
+                };
+                string line = ser.Serialize(row) + "\r\n";
+                lock (PendingFileLock) { File.AppendAllText(PendingVerifyPath, line, Encoding.UTF8); }
+            }
+            catch { }
+        }
+
+        private static bool BootTeacherModel(string teacherFile, string teacherUrl, int gpuLayers)
+        {
+            return BootTeacherModelParallel(teacherFile, teacherUrl, gpuLayers, 1);
+        }
+
+        private static bool BootTeacherModelParallel(string teacherFile, string teacherUrl, int gpuLayers, int parallelSlots)
+        {
+            try
+            {
+                CurrentActivity = "[PHASE 2: LOCAL AI VERIFIER] Loading " + teacherFile + " with " + parallelSlots + " parallel GPU batch slots...";
                 string tPath = Path.Combine(LlamaEngine.GgufDir, teacherFile);
                 if (!File.Exists(tPath) && !string.IsNullOrEmpty(teacherUrl))
                 {
@@ -1194,7 +1255,10 @@ namespace ACTU
                     LlamaEngine.DownloadGgufFile(teacherUrl, teacherFile, delegate(int pct, string msg) { CurrentActivity = msg; });
                 }
                 if (File.Exists(tPath))
-                    return LlamaEngine.StartModel(tPath, "", 4096, gpuLayers, delegate(string m) { CurrentActivity = m; });
+                {
+                    int ctx = parallelSlots > 1 ? 16384 : 4096;
+                    return LlamaEngine.StartModelParallel(tPath, "", ctx, gpuLayers, parallelSlots, delegate(string m) { CurrentActivity = m; });
+                }
             }
             catch { }
             return false;
@@ -1206,44 +1270,146 @@ namespace ACTU
             bool useWiki, bool useSO, bool useWeb, int gpuLayers)
         {
             CurrentPhase = "AI_VERIFYING";
+            _verifyEtaSec = 0;
+            _verifyDps = 0;
+
+            // Ensure any in-memory pending items are also in pending_verify.jsonl if file does not exist yet
+            if (!File.Exists(PendingVerifyPath) && itemsToCheck != null && itemsToCheck.Count > 0)
+            {
+                for (int i = 0; i < itemsToCheck.Count; i++) AppendPendingVerifyItem(itemsToCheck[i]);
+            }
+
+            string verifyScript = Path.Combine(ForgeEngine.TrainerDir, "batch_verify.py");
+            string pyExe = FindAnyPythonExe();
+
+            // FAST PATH: 6-Slot Parallel Continuous-Batching Local AI Truth Verifier (24 docs per GPU pass!)
+            if (File.Exists(PendingVerifyPath) && File.Exists(verifyScript) && !string.IsNullOrEmpty(pyExe))
+            {
+                int slots = 6;
+                bool teacherReady = BootTeacherModelParallel(teacherFile, teacherUrl, gpuLayers, slots);
+                if (teacherReady)
+                {
+                    string vArgs =
+                        "\"" + verifyScript + "\" " +
+                        "--knowledge-dir \"" + ResearchDir + "\" " +
+                        "--pending-file \"" + PendingVerifyPath + "\" " +
+                        "--port " + LlamaEngine.ServerPort + " " +
+                        "--slots " + slots + " " +
+                        "--min-score " + MinAccuracyThreshold + " " +
+                        "--domain \"" + domain.Replace("\"", " ") + "\" " +
+                        "--auto-accept " + (AutoAcceptKnowledge ? "1" : "0");
+
+                    int prevDone = 0, prevVer = 0, prevRej = 0, prevDd = 0;
+                    long prevBytes = 0;
+
+                    HardwareEngine.RunProcessStreamingCancellable(pyExe, vArgs, delegate(string raw)
+                    {
+                        string line = (raw ?? "").Trim();
+                        if (line.StartsWith("VERIFY_LOG|"))
+                        {
+                            CurrentActivity = "[PHASE 2: AI VERIFY] " + line.Substring(11);
+                        }
+                        else if (line.StartsWith("VERIFY_STAT|"))
+                        {
+                            int done = 0, tot = 1, ver = 0, rej = 0, dd = 0, eta = 0, sc = 0;
+                            double dps = 0, mb = 0;
+                            string src = "WEB", status = "VERIFIED", title = "", url = "", reason = "", snip = "";
+                            string[] kv = line.Substring(12).Split('|');
+                            for (int k = 0; k < kv.Length; k++)
+                            {
+                                int eq = kv[k].IndexOf('='); if (eq <= 0) continue;
+                                string key = kv[k].Substring(0, eq); string val = kv[k].Substring(eq + 1);
+                                if (key == "done") int.TryParse(val, out done);
+                                else if (key == "total") int.TryParse(val, out tot);
+                                else if (key == "verified") int.TryParse(val, out ver);
+                                else if (key == "rejected") int.TryParse(val, out rej);
+                                else if (key == "dd") int.TryParse(val, out dd);
+                                else if (key == "eta") int.TryParse(val, out eta);
+                                else if (key == "score") int.TryParse(val, out sc);
+                                else if (key == "dps") dps = HardwareEngine.ParseDbl(val);
+                                else if (key == "mb") mb = HardwareEngine.ParseDbl(val);
+                                else if (key == "src") src = val;
+                                else if (key == "status") status = val;
+                                else if (key == "title") title = val;
+                                else if (key == "url") url = val;
+                                else if (key == "reason") reason = val;
+                                else if (key == "snip") snip = val;
+                            }
+                            Interlocked.Exchange(ref _sessionVerifyTotal, tot);
+                            Interlocked.Exchange(ref _sessionVerifyDone, done);
+                            _verifyEtaSec = eta;
+                            _verifyDps = dps;
+
+                            int dVer = Math.Max(0, ver - prevVer); prevVer = ver;
+                            int dRej = Math.Max(0, rej - prevRej); prevRej = rej;
+                            int dDd  = Math.Max(0, dd - prevDd);   prevDd = dd;
+                            int dDone = Math.Max(0, done - prevDone); prevDone = done;
+                            long nb = (long)(mb * 1024.0 * 1024.0);
+                            long dBytes = Math.Max(0, nb - prevBytes); prevBytes = nb;
+
+                            if (dVer > 0) Interlocked.Add(ref StatVerified, dVer);
+                            if (dRej > 0) Interlocked.Add(ref StatRejected, dRej);
+                            if (dDd > 0) Interlocked.Add(ref StatDeepDives, dDd);
+                            if (dDone > 0) { int np = Math.Max(0, StatPending - dDone); Interlocked.Exchange(ref StatPending, np); }
+                            if (dBytes > 0) Interlocked.Add(ref _totalScrapedBytes, dBytes);
+
+                            if (!string.IsNullOrEmpty(title))
+                            {
+                                ResearchFactItem card = MakeItem(src, domain, title, url, snip);
+                                card.Status = status;
+                                card.AccuracyScore = sc;
+                                card.VerifyReason = reason;
+                                card.DidDeepDive = reason.Contains("Deep-Dive");
+                                lock (SyncLock)
+                                {
+                                    LiveFeed.Add(card);
+                                    if (LiveFeed.Count > 600) LiveFeed.RemoveAt(0);
+                                }
+                            }
+                            CurrentActivity = "[PHASE 2: LOCAL AI VERIFYING] " + done + "/" + tot + " checked | " + ver + " TRUE, " + rej + " FALSE | " + Math.Round(dps, 1) + "/s | ETA " + Theme.FormatSeconds(eta);
+                        }
+                        else if (line.StartsWith("VERIFY_DONE|"))
+                        {
+                            CurrentActivity = "[PHASE 2 COMPLETE] Local AI verified " + prevVer + " TRUE (saved to knowledge\\ + FTS5) & rejected " + prevRej + " FALSE/spam!";
+                        }
+                    }, delegate(Process p) { ActiveVerifyProc = p; });
+                    ActiveVerifyProc = null;
+
+                    Interlocked.Exchange(ref StatPending, 0);
+                    SaveFeedToDiskThrottled(true);
+                    CurrentPhase = "DONE";
+                    return;
+                }
+            }
+
+            // FALLBACK PATH: Native C# serial verification if Python is unavailable
+            if (itemsToCheck == null || itemsToCheck.Count == 0) { CurrentPhase = "DONE"; return; }
             Interlocked.Exchange(ref _sessionVerifyTotal, itemsToCheck.Count);
             Interlocked.Exchange(ref _sessionVerifyDone, 0);
-
-            bool teacherReady = BootTeacherModel(teacherFile, teacherUrl, gpuLayers);
-            int verifiedInPass = 0, rejectedInPass = 0;
+            bool fbReady = BootTeacherModel(teacherFile, teacherUrl, gpuLayers);
+            int vPass = 0, rPass = 0;
 
             for (int i = 0; i < itemsToCheck.Count && !StopRequested; i++)
             {
                 while (IsPaused && !StopRequested) Thread.Sleep(200);
                 if (StopRequested) break;
-
                 ResearchFactItem item = itemsToCheck[i];
-                CurrentActivity = "[PHASE 2: AI FACT-CHECK] Confirming " + (i + 1) + "/" + itemsToCheck.Count + " (" + item.SourceType + "): " + item.Title;
-
-                VerifyAndDeepDiveItem(item, domain, teacherReady, useWiki, useSO, useWeb);
+                CurrentActivity = "[PHASE 2: AI FACT-CHECK] Confirming " + (i + 1) + "/" + itemsToCheck.Count + ": " + item.Title;
+                VerifyAndDeepDiveItem(item, domain, fbReady, useWiki, useSO, useWeb);
                 if (item.Status == "VERIFIED")
                 {
-                    verifiedInPass++;
-                    Interlocked.Increment(ref StatVerified);
-                    Interlocked.Decrement(ref StatPending);
+                    vPass++; Interlocked.Increment(ref StatVerified); Interlocked.Decrement(ref StatPending);
                     if (string.IsNullOrEmpty(item.DistilledQuestion)) BuildAutoDistilledQA(item, domain);
                     if (AutoAcceptKnowledge) QueueVerifiedForDiskWrite(item, domain);
                 }
-                else if (item.Status == "REJECTED")
-                {
-                    rejectedInPass++;
-                    Interlocked.Increment(ref StatRejected);
-                    Interlocked.Decrement(ref StatPending);
-                }
+                else if (item.Status == "REJECTED") { rPass++; Interlocked.Increment(ref StatRejected); Interlocked.Decrement(ref StatPending); }
                 if (item.DidDeepDive) Interlocked.Increment(ref StatDeepDives);
-
                 Interlocked.Increment(ref _sessionVerifyDone);
                 SaveFeedToDiskThrottled(false);
             }
-
             SaveFeedToDiskThrottled(true);
             CurrentPhase = "DONE";
-            CurrentActivity = "ALL DONE! Checked " + itemsToCheck.Count + " scraped items -> " + verifiedInPass + " TRUE (saved to knowledge\\) & " + rejectedInPass + " rejected.";
+            CurrentActivity = "ALL DONE! Verified " + vPass + " TRUE (saved to knowledge\\) & rejected " + rPass + " FALSE.";
         }
 
         private static void FinalizeVerifiedItem(ResearchFactItem item, string domain)

@@ -60,11 +60,11 @@ namespace ACTU
         protected Button tStartBtn, tStopBtn;
 
         // 02 LIVE RESEARCH Controls
-        protected TextBox rDomain, rInjectTopic;
+        protected TextBox rDomain, rSeedUrls, rInjectTopic;
         protected ComboBox rTeacher, rFilter;
-        protected Slider rMaxItemsSlider, rMinutes, rCapMb, rAccSlider, rWorkersSlider;
+        protected Slider rMaxItemsSlider, rMinutes, rCapMb, rAccSlider, rWorkersSlider, rBandwidthSlider;
         protected ComboBox rModeCombo;
-        protected CheckBox rAutoAcceptChk, rUnlimitedChk, rWorldModeChk, rEnglishOnlyChk, rBulkStreamsChk, rWeb, rWiki, rWikiRand, rSimpleWiki, rSo, rGh, rArxiv, rHn, rReddit, rDevTo, rWikibooks, rCrossref, rBooks, rWikt;
+        protected CheckBox rAutoAcceptChk, rUnlimitedChk, rWorldModeChk, rEnglishOnlyChk, rBulkStreamsChk, rCommonCrawlChk, rFollowOutboundChk, rWeb, rWiki, rWikiRand, rSimpleWiki, rSo, rGh, rArxiv, rHn, rReddit, rDevTo, rWikibooks, rCrossref, rBooks, rWikt;
         protected Button rStartBtn, rPauseBtn, rStopBtn, rVerifyNowBtn;
         protected TextBlock rsScraped, rsVer, rsSpeed, rsTimeRem, rsCapRem, rsDiskFree, rActivityLbl, rFolderLbl;
         protected Border rTimeOuter, rTimeFill, rCapOuter, rCapFill;
@@ -366,7 +366,7 @@ namespace ACTU
             AddNavGroup(navStack, "System & Hardware");
             AddNavItem(navStack, "09", "Hardware", "Universal PC Specs & Skip-If-Installed Deps", "^9");
             AddNavItem(navStack, "10", "GPU Unlock", "Guided RTX / Ampere Tensor Unlock & USB", "RTX");
-            NavUpdBadge   = AddNavItem(navStack, "11", "Updates", "GitHub Releases Auto-Updater & Legacy Cleaner", "v5.0");
+            NavUpdBadge   = AddNavItem(navStack, "11", "Updates", "GitHub Releases Auto-Updater & Legacy Cleaner", "v5.2");
             AddNavGroup(navStack, "Pro Tools");
             NavApiBadge   = AddNavItem(navStack, "12", "Local API", "OpenAI-Compatible Local API Gateway", "OFF");
             AddNavItem(navStack, "13", "Agent Crew", "Multi-Agent Debate & Collaboration Studio", "CREW");
@@ -1070,14 +1070,19 @@ namespace ACTU
             rDomain = new TextBox { Text = "Everything in the World (Science, Coding, History, Hardware, Math, Language)" };
             left.Children.Add(WpfTheme.Field("What To Scrape (Any Topic, Comma List, or 'Everything')", rDomain));
 
+            rSeedUrls = new TextBox { Text = "" };
+            left.Children.Add(WpfTheme.Field("Scrape ANY Website(s) (Paste URLs, comma-separated -- Sitemap + Stealth Spider)", rSeedUrls));
+
+            rFollowOutboundChk = new CheckBox { Content = "Follow Outbound Links Across Other Sites (Scrape ANY Site Ever)", IsChecked = true, Margin = new Thickness(0, 0, 0, 5) };
+            rCommonCrawlChk = new CheckBox { Content = "Common Crawl WET Firehose (Direct Compressed Web Streams -> 300+ Mbps!)", IsChecked = true, Margin = new Thickness(0, 0, 0, 5) };
+            rBulkStreamsChk = new CheckBox { Content = "Hugging Face Direct Parquet CDN + Arrow C++ + FTS5 (1,000+/sec!)", IsChecked = true, Margin = new Thickness(0, 0, 0, 5) };
             rWorldModeChk = new CheckBox { Content = "Omniscient Mode: Scrape Bits of EVERYTHING in the World (24 Domains)", IsChecked = true, Margin = new Thickness(0, 0, 0, 5) };
             rEnglishOnlyChk = new CheckBox { Content = "Strict English Language Filter (Fluent English Only)", IsChecked = true, Margin = new Thickness(0, 0, 0, 5) };
             rUnlimitedChk = new CheckBox { Content = "UNLIMITED Items Until Time Limit / Storage Cap", IsChecked = true, Margin = new Thickness(0, 0, 0, 6) };
             rAutoAcceptChk = new CheckBox { Content = "Auto-Accept Valid Knowledge Into knowledge\\ & Dataset", IsChecked = true, Margin = new Thickness(0, 0, 0, 8) };
             rAutoAcceptChk.Checked += new RoutedEventHandler(delegate(object s, RoutedEventArgs e) { ResearchEngine.AutoAcceptKnowledge = true; });
             rAutoAcceptChk.Unchecked += new RoutedEventHandler(delegate(object s, RoutedEventArgs e) { ResearchEngine.AutoAcceptKnowledge = false; });
-            rBulkStreamsChk = new CheckBox { Content = "MACH JESUS Mode (Direct Parquet CDN + Multi-Core Arrow + FTS5 -> 1,000+/sec!)", IsChecked = true, Margin = new Thickness(0, 0, 0, 5) };
-            left.Children.Add(rBulkStreamsChk); left.Children.Add(rWorldModeChk); left.Children.Add(rEnglishOnlyChk); left.Children.Add(rUnlimitedChk); left.Children.Add(rAutoAcceptChk);
+            left.Children.Add(rFollowOutboundChk); left.Children.Add(rCommonCrawlChk); left.Children.Add(rBulkStreamsChk); left.Children.Add(rWorldModeChk); left.Children.Add(rEnglishOnlyChk); left.Children.Add(rUnlimitedChk); left.Children.Add(rAutoAcceptChk);
 
             rTeacher = new ComboBox();
             for (int i = 0; i < LlamaEngine.Catalog.Length; i++)
@@ -1086,8 +1091,8 @@ namespace ACTU
             left.Children.Add(WpfTheme.Field("Verifier / Fact-Checker AI", rTeacher));
 
             rModeCombo = MakeCombo(new string[] {
-                "1. HYPER-TURBO AUTO-ACCEPT (Fastest -- 48-Thread Unlimited)",
-                "2. SCRAPE FAST -> THEN AI CONFIRM TRUTH (2-Phase)",
+                "1. SCRAPE FULL-THROTTLE -> THEN LOCAL AI VERIFY TRUTH (Default)",
+                "2. HYPER-TURBO AUTO-ACCEPT (Skip AI Check -- Raw Max Speed)",
                 "3. LIVE AI VERIFY WHILE SCRAPING"
             }, 0);
             left.Children.Add(WpfTheme.Field("Scrape & Fact-Check Mode", rModeCombo));
@@ -1098,7 +1103,9 @@ namespace ACTU
             rUnlimitedChk.Checked += new RoutedEventHandler(delegate(object s, RoutedEventArgs e) { rMaxItemsSlider.IsEnabled = false; ResearchEngine.UnlimitedUntilTimeLimit = true; });
             rUnlimitedChk.Unchecked += new RoutedEventHandler(delegate(object s, RoutedEventArgs e) { rMaxItemsSlider.IsEnabled = true; ResearchEngine.UnlimitedUntilTimeLimit = false; });
 
-            left.Children.Add(WpfTheme.SliderRow("Parallel Hyper-Workers (Up to 48 Threads!)", 4, 48, 24, 2, " threads", out rWorkersSlider, out dw, delegate() { ResearchEngine.ParallelWorkers = (int)Math.Round(rWorkersSlider.Value); }));
+            TextBlock dbw;
+            left.Children.Add(WpfTheme.SliderRow("Target Download Bandwidth (300 Mbps Down / 30 Up Profile)", 50, 1000, 300, 25, " Mbps", out rBandwidthSlider, out dbw, delegate() { ResearchEngine.MaxDownloadMbps = (int)Math.Round(rBandwidthSlider.Value); }));
+            left.Children.Add(WpfTheme.SliderRow("Parallel Hyper-Workers (Up to 48 Threads!)", 4, 48, 32, 2, " threads", out rWorkersSlider, out dw, delegate() { ResearchEngine.ParallelWorkers = (int)Math.Round(rWorkersSlider.Value); }));
             left.Children.Add(WpfTheme.SliderRow("Scrape Time Limit (Minutes -- Runs Full Duration)", 1, 360, 15, 1, " min", out rMinutes, out dm, null));
             left.Children.Add(WpfTheme.SliderRow("Max Storage Cap (Up to 20,000 MB / 20 GB)", 100, 20000, 2000, 100, " MB", out rCapMb, out dc, delegate() { ResearchEngine.MaxStorageCapMb = (int)Math.Round(rCapMb.Value); }));
             left.Children.Add(WpfTheme.SliderRow("Min Accuracy Score (Below = Deep-Dive / Filter)", 50, 95, 75, 5, "%", out rAccSlider, out da, delegate() { ResearchEngine.MinAccuracyThreshold = (int)Math.Round(rAccSlider.Value); }));
@@ -1128,10 +1135,11 @@ namespace ACTU
             rStartBtn.Click += new RoutedEventHandler(delegate(object s, RoutedEventArgs e)
             {
                 GgufCatalogEntry tc = LlamaEngine.Catalog[Math.Max(0, rTeacher.SelectedIndex)];
-                string modeKey = rModeCombo.SelectedIndex == 0 ? "turbo_auto" : (rModeCombo.SelectedIndex == 1 ? "scrape_then_verify" : "live_verify");
+                string modeKey = rModeCombo.SelectedIndex == 0 ? "scrape_then_verify" : (rModeCombo.SelectedIndex == 1 ? "turbo_auto" : "live_verify");
                 WasResearching = true;
                 ResearchEngine.StartTimedScrape(
-                    rDomain.Text, (rUnlimitedChk.IsChecked == true), (int)Math.Round(rMaxItemsSlider.Value),
+                    rDomain.Text, rSeedUrls.Text, (rFollowOutboundChk.IsChecked == true), (rCommonCrawlChk.IsChecked == true), (int)Math.Round(rBandwidthSlider.Value),
+                    (rUnlimitedChk.IsChecked == true), (int)Math.Round(rMaxItemsSlider.Value),
                     (int)Math.Round(rMinutes.Value), (int)Math.Round(rCapMb.Value),
                     (int)Math.Round(rWorkersSlider.Value), modeKey, (rAutoAcceptChk.IsChecked == true),
                     (rWorldModeChk.IsChecked == true), (rEnglishOnlyChk.IsChecked == true), (rBulkStreamsChk.IsChecked == true),
@@ -1265,6 +1273,7 @@ namespace ACTU
             int harv = (int)snap["harvested"];
             int ver = (int)snap["verified"];
             double dps = Convert.ToDouble(snap["docs_per_sec"]);
+            double liveMbps = Convert.ToDouble(snap["live_mbps"]);
             double kbps = Convert.ToDouble(snap["kb_per_sec"]);
             int savedFiles = (int)snap["saved_files"];
             double usedMb = Convert.ToDouble(snap["used_mb"]);
@@ -1283,8 +1292,9 @@ namespace ACTU
                 ? ("AI Check " + vDone + "/" + vTot)
                 : (harv + " docs (" + usedMb.ToString("F1", CultureInfo.InvariantCulture) + " MB)");
             rsVer.Text = ver + " (+" + snap["pending"] + " pend)";
-            rsSpeed.Text = dps.ToString("F1", CultureInfo.InvariantCulture) + "/sec (" + (kbps >= 1024 ? ((kbps / 1024.0).ToString("F2", CultureInfo.InvariantCulture) + " MB/s") : (kbps.ToString("F0", CultureInfo.InvariantCulture) + " KB/s")) + ")";
-            rsTimeRem.Text = running ? (phase == "AI_VERIFYING" ? "PHASE 2 AI" : Theme.FormatSeconds(remSec)) : ((ResearchEngine.UnlimitedUntilTimeLimit ? "UNLIMITED" : (maxIt + " items")) + " / " + ResearchEngine.ScrapeMinutesBudget + "m");
+            rsSpeed.Text = dps.ToString("F0", CultureInfo.InvariantCulture) + "/s | " + liveMbps.ToString("F0", CultureInfo.InvariantCulture) + " Mbps";
+            int vEta = snap.ContainsKey("verify_eta_sec") ? (int)snap["verify_eta_sec"] : 0;
+            rsTimeRem.Text = running ? (phase == "AI_VERIFYING" ? ("AI ETA " + Theme.FormatSeconds(vEta)) : Theme.FormatSeconds(remSec)) : ((ResearchEngine.UnlimitedUntilTimeLimit ? "UNLIMITED" : (maxIt + " items")) + " / " + ResearchEngine.ScrapeMinutesBudget + "m");
             rsCapRem.Text = remMb.ToString("F1", CultureInfo.InvariantCulture) + " MB left";
             rsDiskFree.Text = freeGb.ToString("F1", CultureInfo.InvariantCulture) + " GB";
             WpfTheme.SetMeterPercent(rTimeOuter, rTimeFill, progPct);

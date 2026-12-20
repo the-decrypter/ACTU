@@ -237,7 +237,7 @@ namespace ACTU
         {
             AbortGeneration();
             try { if (ServerProc != null && !ServerProc.HasExited) { ServerProc.Kill(); ServerProc.WaitForExit(3000); } } catch { }
-            ServerProc = null; ActiveGgufPath = ""; ActiveLoraPath = ""; ActiveModelAlias = "";
+            ServerProc = null; ActiveGgufPath = ""; ActiveLoraPath = ""; ActiveParallelSlots = 1; ActiveModelAlias = "";
         }
 
         public static void AbortGeneration()
@@ -246,10 +246,18 @@ namespace ACTU
             try { if (ActiveStreamReq != null) ActiveStreamReq.Abort(); } catch { }
         }
 
+        private static int ActiveParallelSlots = 1;
+
         public static bool StartModel(string ggufPath, string loraPath, int ctxLen, int gpuLayers, Action<string> log)
         {
+            return StartModelParallel(ggufPath, loraPath, ctxLen, gpuLayers, 1, log);
+        }
+
+        public static bool StartModelParallel(string ggufPath, string loraPath, int ctxLen, int gpuLayers, int parallelSlots, Action<string> log)
+        {
+            int slots = Math.Max(1, Math.Min(12, parallelSlots));
             if (string.IsNullOrEmpty(ggufPath) || !File.Exists(ggufPath)) { if (log != null) log("[ERROR] GGUF not found: " + ggufPath); return false; }
-            if (IsServerOnline() && ActiveGgufPath.Equals(ggufPath, StringComparison.OrdinalIgnoreCase) && ActiveLoraPath == (loraPath ?? "")) return true;
+            if (IsServerOnline() && ActiveGgufPath.Equals(ggufPath, StringComparison.OrdinalIgnoreCase) && ActiveLoraPath == (loraPath ?? "") && ActiveParallelSlots == slots) return true;
 
             string exe = FindLlamaServerExe();
             if (string.IsNullOrEmpty(exe))
@@ -267,7 +275,7 @@ namespace ACTU
                 .Append(" -c ").Append(Math.Max(1024, ctxLen))
                 .Append(" -ngl ").Append(gpuLayers)
                 .Append(" -t ").Append(physThreads)
-                .Append(" -fa on --cont-batching ");
+                .Append(" -fa on --cont-batching -np ").Append(slots).Append(" ");
             if (ctxLen >= 8192) args.Append("-ctk q8_0 -ctv q8_0 ");
             if (!string.IsNullOrEmpty(loraPath) && File.Exists(loraPath)) args.Append("--lora \"").Append(loraPath).Append("\" ");
             if (log != null) log("[ENGINE] Loading GGUF into VRAM: " + Path.GetFileName(ggufPath));
@@ -285,7 +293,7 @@ namespace ACTU
                     {
                         if (wc.DownloadString("http://127.0.0.1:" + ServerPort + "/health").Contains("ok"))
                         {
-                            ActiveGgufPath = ggufPath; ActiveLoraPath = loraPath ?? ""; ActiveModelAlias = Path.GetFileNameWithoutExtension(ggufPath);
+                            ActiveGgufPath = ggufPath; ActiveLoraPath = loraPath ?? ""; ActiveParallelSlots = slots; ActiveModelAlias = Path.GetFileNameWithoutExtension(ggufPath);
                             if (log != null) log("[OK] Model loaded on 127.0.0.1:" + ServerPort);
                             return true;
                         }
