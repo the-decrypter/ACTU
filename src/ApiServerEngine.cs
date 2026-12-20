@@ -112,7 +112,7 @@ namespace ACTU
                         List<ChildAiSpec> agents = ForgeEngine.ListCreatedAis();
                         List<Dictionary<string, object>> data = new List<Dictionary<string, object>>();
                         for (int i = 0; i < agents.Count; i++)
-                            data.Add(new Dictionary<string, object> { { "id", agents[i].Name }, { "object", "model" }, { "owned_by", "actu-local" } });
+                            if (!agents[i].ActuNativeOnly) data.Add(new Dictionary<string, object> { { "id", agents[i].Name }, { "object", "model" }, { "owned_by", "actu-local" } });
                         SendJson(ns, new Dictionary<string, object> { { "object", "list" }, { "data", data } });
                         return;
                     }
@@ -127,7 +127,14 @@ namespace ACTU
                         ChildAiSpec chosen = null;
                         for (int i = 0; i < agents.Count; i++)
                             if (agents[i].Name.Equals(reqModel, StringComparison.OrdinalIgnoreCase)) { chosen = agents[i]; break; }
-                        if (chosen == null && agents.Count > 0) chosen = agents[0];
+                        if (chosen != null && chosen.ActuNativeOnly)
+                        {
+                            SendJson(ns, new Dictionary<string, object> { { "error", new Dictionary<string, string> { { "message", "Open this ACTU Native model in Workbench." } } } });
+                            return;
+                        }
+                        if (chosen == null)
+                            for (int i = 0; i < agents.Count; i++)
+                                if (!agents[i].ActuNativeOnly) { chosen = agents[i]; break; }
                         if (chosen == null) { SendJson(ns, new Dictionary<string, object> { { "error", new Dictionary<string, string> { { "message", "No ACTU trained AI found." } } } }); return; }
 
                         string gguf = Path.IsPathRooted(chosen.BaseGgufFile) ? chosen.BaseGgufFile : Path.Combine(LlamaEngine.GgufDir, chosen.BaseGgufFile);

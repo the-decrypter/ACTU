@@ -76,6 +76,11 @@ def load_metadata_files(folder):
         raise ValueError("The tokenizer is missing its end-of-sequence token.")
     if tokenizer.pad_token is None:
         tokenizer.pad_token = tokenizer.eos_token
+    # An embedding table can be padded beyond the last tokenizer ID (Phi-4-mini).
+    # That padding is part of the original checkpoint, not a resized tokenizer.
+    vocab_size = getattr(config, "vocab_size", None)
+    if vocab_size is not None and max(tokenizer.get_vocab().values(), default=-1) >= vocab_size:
+        raise ValueError("The tokenizer contains IDs outside the base model's embedding table.")
     return config, tokenizer
 
 
@@ -529,7 +534,10 @@ def run_qlora_training(args):
 
     peft_dir.mkdir(parents=True, exist_ok=True)
     completed_path.unlink(missing_ok=True)
-    model.save_pretrained(peft_dir)
+    # Only projection LoRA weights are trained. PEFT's automatic embedding
+    # detection can mistake a padded base vocabulary for a resize; full embedding
+    # tensors cannot be included in the projection-only GGUF LoRA format.
+    model.save_pretrained(peft_dir, save_embedding_layers=False)
     model.config.save_pretrained(peft_dir)
     tokenizer.save_pretrained(peft_dir)
     backend = "4bit" if used_4bit else "native"
@@ -624,10 +632,13 @@ def merge_for_ollama(args):
 
 def run_scratch_baby_gpt(args):
     import torch
-    from scratch_model import CustomStudent, answer_loss, build_tokenizer, export_custom_gguf, training_example
+    from scratch_model import CustomStudent, ScratchStudent, answer_loss, build_tokenizer, export_custom_gguf, training_example
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
+    if args.expect_cuda and device != "cuda":
+        raise RuntimeError("ACTU Native requires the CUDA GPU. No CPU training was started.")
     if device == "cuda":
+        print("[SCRATCH] CUDA device: " + torch.cuda.get_device_name(), flush=True)
         torch.set_float32_matmul_precision("high")
     from itertools import chain, islice, zip_longest
 
@@ -635,6 +646,7 @@ def run_scratch_baby_gpt(args):
     extra = iter_jsonl(args.research_dataset) if args.research_dataset and Path(args.research_dataset).is_file() else ()
     public = iter_jsonl(args.public_dataset) if args.public_dataset and Path(args.public_dataset).is_file() else ()
     public_english = []
+    teacher_questions = []
     mixed = chain.from_iterable(zip_longest(iter_jsonl(args.dataset), public, extra))
     for row in islice((item for item in mixed if item is not None), args.curriculum_limit * 2):
         question, answer = row["instruction"], row["output"]
@@ -642,6 +654,8 @@ def run_scratch_baby_gpt(args):
             key = question.strip().casefold()
             if key not in rows:
                 rows[key] = (question.strip(), answer.strip())
+                if row.get("dataset") == "actu-teacher":
+                    teacher_questions.append(key)
                 if row.get("dataset") == "databricks/databricks-dolly-15k":
                     public_english.append(key)
     if len(rows) < 256:
@@ -652,13 +666,19 @@ def run_scratch_baby_gpt(args):
     keys = list(rows)
     rng = random.Random(58)
     rng.shuffle(keys)
-    keys = keys[:args.curriculum_limit]
+    if args.native_artifact and teacher_questions:
+        priority = teacher_questions[:max(1, args.curriculum_limit // 2)]
+        priority_keys = set(priority)
+        keys = [key for key in keys if key not in priority_keys][:args.curriculum_limit - len(priority)] + priority
+    else:
+        keys = keys[:args.curriculum_limit]
     pairs = [rows[key] for key in keys]
     heldout = min(64, max(16, len(pairs) // 20))
     tokenizer = build_tokenizer(pairs[heldout:], args.scratch_vocab)
     config = {"vocab": tokenizer.get_vocab_size(), "context": args.scratch_context, "width": args.scratch_width,
               "heads": 8, "layers": args.scratch_layers}
-    model = CustomStudent(**config).to(device)
+    architecture = ScratchStudent if args.native_artifact else CustomStudent
+    model = architecture(**config).to(device)
     examples = [training_example(tokenizer, q, a, config["context"]) for q, a in pairs]
     validation, training = examples[:heldout], examples[heldout:]
     steps = max(1200, args.max_steps)
@@ -673,7 +693,9 @@ def run_scratch_baby_gpt(args):
     english_steps = min(args.scratch_english_steps, steps // 3) if warmup else 0
     print(f"[SCRATCH] English-first warmup: {english_steps} steps; instruction training follows.", flush=True)
     best = float("inf")
-    outfile = Path(args.output_dir) / f"{args.agent_name}-scratch.pt"
+    mode = "actu-native-v1" if args.native_artifact else "actu-custom-llama-v1"
+    filename = f"{args.agent_name}.actumodel" if args.native_artifact else f"{args.agent_name}-scratch.pt"
+    outfile = Path(args.output_dir) / filename
     start = time.time()
     for step in range(1, steps + 1):
         model.train()
@@ -699,9 +721,13 @@ def run_scratch_baby_gpt(args):
             if score < best:
                 best = score
                 staging = outfile.with_suffix(".tmp")
-                torch.save({"format": "actu-custom-llama-v1", "config": config, "tokenizer": tokenizer.to_str(),
+                torch.save({"format": mode, "name": args.student_display_name or args.agent_name, "purpose": args.student_purpose, "config": config, "tokenizer": tokenizer.to_str(),
                             "state_dict": model.state_dict(), "validation_loss": best}, staging)
                 staging.replace(outfile)
+    if args.native_artifact:
+        emit("DONE", steps, steps, best, 0, "ACTU Native model saved for Workbench.")
+        print(f"SCRATCH_PT_OUTPUT={outfile}", flush=True)
+        return
     checkpoint = torch.load(outfile, map_location=device, weights_only=True)
     model.load_state_dict(checkpoint["state_dict"])
     gguf_path = outfile.with_name(f"{args.agent_name}-scratch.gguf")
@@ -714,6 +740,9 @@ def run_scratch_baby_gpt(args):
 
 def main():
     p = argparse.ArgumentParser()
+    p.add_argument("--native-artifact", action="store_true")
+    p.add_argument("--student-purpose", default="")
+    p.add_argument("--student-display-name", default="")
     p.add_argument("--mode", choices=["qlora", "scratch"], default="qlora")
     setup = p.add_mutually_exclusive_group()
     setup.add_argument("--check-environment", action="store_true")

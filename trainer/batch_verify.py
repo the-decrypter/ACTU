@@ -103,7 +103,7 @@ def verify_megabatch(session, port, batch, min_score, domain, dd_budget_lock, dd
     for i, it in enumerate(batch, 1):
         t = (it.get("title") or "").replace("\r", " ").replace("\n", " ").strip()[:65]
         src = (it.get("source") or "WEB")[:12]
-        sn = (it.get("snippet") or "").replace("\r", " ").replace("\n", " ").strip()[:165]
+        sn = (it.get("snippet") or "").replace("\r", " ").replace("\n", " ").strip()[:420 if src == "WEB" else 165]
         lines.append(f"{i}) [{src}] {t} -- {sn}")
 
     # Compact output needs only ~4 tokens per item (e.g. "45:92 ")

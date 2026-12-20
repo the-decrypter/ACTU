@@ -55,6 +55,7 @@ namespace ACTU
         public static int ServerPort    = 18080;
 
         private static Process ServerProc = null;
+        private static string CurrentTeacherGpuLog = "";
         private static HttpWebRequest ActiveStreamReq = null;
         public static volatile bool StreamAbortRequested = false;
         public static string ActiveGgufPath = "";
@@ -237,6 +238,13 @@ namespace ACTU
         {
             AbortGeneration();
             try { if (ServerProc != null && !ServerProc.HasExited) { ServerProc.Kill(); ServerProc.WaitForExit(3000); } } catch { }
+            if (!string.IsNullOrEmpty(CurrentTeacherGpuLog))
+            {
+                try { File.Delete(CurrentTeacherGpuLog); }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+                CurrentTeacherGpuLog = "";
+            }
             ServerProc = null; ActiveGgufPath = ""; ActiveLoraPath = ""; ActiveParallelSlots = 1; ActiveModelAlias = "";
         }
 
@@ -253,11 +261,11 @@ namespace ACTU
             return StartModelParallel(ggufPath, loraPath, ctxLen, gpuLayers, 1, log);
         }
 
-        public static bool StartModelParallel(string ggufPath, string loraPath, int ctxLen, int gpuLayers, int parallelSlots, Action<string> log)
+        public static bool StartModelParallel(string ggufPath, string loraPath, int ctxLen, int gpuLayers, int parallelSlots, Action<string> log, bool requireFullGpu = false)
         {
             int slots = Math.Max(1, Math.Min(12, parallelSlots));
             if (string.IsNullOrEmpty(ggufPath) || !File.Exists(ggufPath)) { if (log != null) log("[ERROR] GGUF not found: " + ggufPath); return false; }
-            if (IsServerOnline() && ActiveGgufPath.Equals(ggufPath, StringComparison.OrdinalIgnoreCase) && ActiveLoraPath == (loraPath ?? "") && ActiveParallelSlots == slots) return true;
+            if (!requireFullGpu && IsServerOnline() && ActiveGgufPath.Equals(ggufPath, StringComparison.OrdinalIgnoreCase) && ActiveLoraPath == (loraPath ?? "") && ActiveParallelSlots == slots) return true;
 
             string exe = FindLlamaServerExe();
             if (string.IsNullOrEmpty(exe))
@@ -279,7 +287,7 @@ namespace ACTU
             if (!string.IsNullOrEmpty(loraPath) && File.Exists(loraPath)) baseArgs += "--lora \"" + loraPath + "\" ";
 
             // Try 2026 turbo flags (--kv-unified --cache-reuse 256) first, with automatic fallback for older llama-server binaries!
-            string[] flagAttempts = new string[]
+            string[] flagAttempts = requireFullGpu ? new[] { baseArgs + "--log-verbosity 4" } : new string[]
             {
                 baseArgs + "--kv-unified --cache-reuse 256 ",
                 baseArgs
@@ -287,10 +295,34 @@ namespace ACTU
 
             for (int attempt = 0; attempt < flagAttempts.Length; attempt++)
             {
-                if (log != null) log("[ENGINE] Loading GGUF into VRAM: " + Path.GetFileName(ggufPath) + (attempt == 0 ? " (KV-Unified + Prefix-Cache + Flash-Attn)" : " (Compat Mode)"));
+                if (log != null) log("[ENGINE] Loading GGUF into VRAM: " + Path.GetFileName(ggufPath) + (requireFullGpu ? " (verifying GPU offload)" : attempt == 0 ? " (standard GPU settings)" : " (compatibility mode)"));
                 ProcessStartInfo psi = new ProcessStartInfo { FileName = exe, Arguments = flagAttempts[attempt], WorkingDirectory = Path.GetDirectoryName(exe), UseShellExecute = false, CreateNoWindow = true };
+                int gpuConfirmed = 0;
+                string gpuLog = requireFullGpu ? Path.Combine(Path.GetTempPath(), "actu-teacher-" + Guid.NewGuid().ToString("N") + ".log") : "";
+                CurrentTeacherGpuLog = gpuLog;
+                if (requireFullGpu) psi.Arguments += " --log-file \"" + gpuLog + "\"";
+                if (requireFullGpu)
+                {
+                    psi.RedirectStandardError = true;
+                    psi.RedirectStandardOutput = true;
+                }
                 ServerProc = Process.Start(psi);
 
+                if (requireFullGpu)
+                {
+                    DataReceivedEventHandler report = delegate(object sender, DataReceivedEventArgs e)
+                    {
+                        if (string.IsNullOrWhiteSpace(e.Data)) return;
+                        Match layers = Regex.Match(e.Data, @"offloaded\s+(\d+)\s*/\s*(\d+)\s+layers to GPU", RegexOptions.IgnoreCase);
+                        if (!layers.Success && log != null && Regex.IsMatch(e.Data, @"out of memory|using device|failed to allocate", RegexOptions.IgnoreCase)) log(e.Data.Trim());
+                        if (!layers.Success || layers.Groups[1].Value != layers.Groups[2].Value || layers.Groups[1].Value == "0") return;
+                        if (Interlocked.Exchange(ref gpuConfirmed, 1) == 0 && log != null) log("[GPU] Teacher offloaded all " + layers.Groups[2].Value + " layers.");
+                    };
+                    ServerProc.ErrorDataReceived += report;
+                    ServerProc.OutputDataReceived += report;
+                    ServerProc.BeginErrorReadLine();
+                    ServerProc.BeginOutputReadLine();
+                }
                 bool exitedEarly = false;
                 for (int i = 0; i < 90; i++)
                 {
@@ -298,15 +330,31 @@ namespace ACTU
                     if (ServerProc.HasExited)
                     {
                         exitedEarly = true;
-                        if (attempt == 0) { if (log != null) log("[INFO] Retrying llama-server in standard compatibility mode..."); break; }
+                        if (attempt + 1 < flagAttempts.Length) { if (log != null) log("[INFO] Retrying llama-server in compatibility mode..."); break; }
                         if (log != null) log("[ERROR] llama-server exited early (code " + ServerProc.ExitCode + ").");
                         return false;
+                    }
+                    if (requireFullGpu && Interlocked.CompareExchange(ref gpuConfirmed, 0, 0) == 0 && File.Exists(gpuLog))
+                    {
+                        try
+                        {
+                            using (var stream = new FileStream(gpuLog, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                            using (var reader = new StreamReader(stream))
+                            {
+                                Match reported = Regex.Match(reader.ReadToEnd(), @"offloaded\s+([1-9]\d*)\s*/\s*\1\s+layers to GPU", RegexOptions.IgnoreCase);
+                                if (reported.Success)
+                                {
+                                    if (Interlocked.Exchange(ref gpuConfirmed, 1) == 0 && log != null) log("[GPU] Teacher offloaded all " + reported.Groups[1].Value + " layers.");
+                                }
+                            }
+                        }
+                        catch (IOException) { }
                     }
                     try
                     {
                         using (WebClient wc = new WebClient())
                         {
-                            if (wc.DownloadString("http://127.0.0.1:" + ServerPort + "/health").Contains("ok"))
+                            if (wc.DownloadString("http://127.0.0.1:" + ServerPort + "/health").Contains("ok") && (!requireFullGpu || Interlocked.CompareExchange(ref gpuConfirmed, 0, 0) == 1))
                             {
                                 ActiveGgufPath = ggufPath; ActiveLoraPath = loraPath ?? ""; ActiveParallelSlots = slots; ActiveModelAlias = Path.GetFileNameWithoutExtension(ggufPath);
                                 if (log != null) log("[OK] Model loaded on 127.0.0.1:" + ServerPort + " (slots=" + slots + ")");
@@ -316,7 +364,12 @@ namespace ACTU
                     }
                     catch { }
                 }
-                if (!exitedEarly) return false;
+                if (!exitedEarly)
+                {
+                    if (requireFullGpu && log != null) log("[ERROR] Full GPU offload could not be verified for this teacher.");
+                    StopServer();
+                    return false;
+                }
             }
             return false;
         }

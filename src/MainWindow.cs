@@ -56,7 +56,7 @@ namespace ACTU
         protected Slider tSamples, tEpochs, tSteps, sCode, sMath, sCre, sDep, sPush, sSkep, sHumor, sJargon, sRefusal;
         private CheckBox tUseTeacher, tUsePublic, tImportOllama;
         private ComboBox tScratchWidth, tScratchLayers, tScratchContext, tScratchVocab, tScratchBatch, tScratchEnglish, tScratchLr;
-        private ComboBox tCurriculumLimit, tTrainSequence;
+        private ComboBox tCurriculumLimit, tTrainSequence, tTeacherSlots;
         protected CheckBox tReuseCurriculum, tIncRes, tCWeb, tCDisk, tCMem, tThinkTags;
         protected List<TraitChip> GoodChips = new List<TraitChip>();
         protected List<TraitChip> BadChips = new List<TraitChip>();
@@ -290,7 +290,7 @@ namespace ACTU
             StackPanel brandTxt = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
             TextBlock bt1 = new TextBlock { Text = "ACTU", FontFamily = WpfTheme.FontDisplay, FontSize = 15, FontWeight = FontWeights.Bold };
             bt1.SetResourceReference(TextBlock.ForegroundProperty, "InkBrush");
-            TextBlock bt2 = new TextBlock { Text = "v" + Theme.AppVersion + " // NATIVE WPF", FontFamily = WpfTheme.FontMono, FontSize = 9.5 };
+            TextBlock bt2 = new TextBlock { Text = "v" + Theme.AppVersion, FontFamily = WpfTheme.FontMono, FontSize = 9.5 };
             bt2.SetResourceReference(TextBlock.ForegroundProperty, "MutedBrush");
             brandTxt.Children.Add(bt1); brandTxt.Children.Add(bt2);
             brandRow.Children.Add(markBox); brandRow.Children.Add(brandTxt);
@@ -701,28 +701,30 @@ namespace ACTU
             Button bSaveBp = WpfTheme.Btn("Save .ACTU", null); bSaveBp.Padding = new Thickness(7, 3, 7, 3); bSaveBp.FontSize = 11; bSaveBp.Margin = new Thickness(4, 0, 0, 0);
             bSaveBp.Click += new RoutedEventHandler(delegate(object s, RoutedEventArgs e) { SaveBlueprintFile(); });
             preBar.Children.Add(tPresetCombo); preBar.Children.Add(bLoadBp); preBar.Children.Add(bSaveBp);
-            left.Children.Add(WpfTheme.SectionHeader("Teacher-to-Student Neural Architecture", preBar));
+            left.Children.Add(WpfTheme.SectionHeader("Train a model", preBar));
 
             tName = new TextBox { Text = "NovaUnit01" };
             tMode = new ComboBox();
             tMode.Items.Add("Fluent English Baseline + Real QLoRA Training (Recommended)");
             tMode.Items.Add("Micro English Baseline (SmolLM2-360M) Fast Fine-Tune (Fluent English)");
             tMode.Items.Add("Custom random-weight AI (standalone GGUF, no baseline)");
-            tMode.SelectedIndex = 0;
+            tMode.Items.Add("ACTU Native (GPU training, ACTU format)");
+            tMode.SelectedIndex = UserSettings.DefaultNativeTraining ? 3 : 0;
             tMode.SelectionChanged += new SelectionChangedEventHandler(delegate(object s, SelectionChangedEventArgs e) { UpdateTrainingEstimate(); });
             left.Children.Add(WpfTheme.TwoCol(WpfTheme.Field("New AI Name (Trained Into Weights)", tName), WpfTheme.Field("Neural Training Mode", tMode), 10));
 
             tTeacher = new ComboBox();
             for (int i = 0; i < LlamaEngine.Catalog.Length; i++)
                 tTeacher.Items.Add(LlamaEngine.Catalog[i].TierName + " -- " + LlamaEngine.Catalog[i].DisplayName);
-            tTeacher.SelectedIndex = 2;
+            tTeacher.SelectedIndex = UserSettings.DefaultNativeTraining ? LlamaEngine.Catalog.Length - 1 : 2;
             tTeacher.SelectionChanged += new SelectionChangedEventHandler(delegate(object s, SelectionChangedEventArgs e) { UpdateTrainingEstimate(); });
 
             tStudent = new ComboBox();
             for (int i = 0; i < LlamaEngine.StudentBases.Length; i++)
                 tStudent.Items.Add(LlamaEngine.StudentBases[i].TierLabel + " (" + LlamaEngine.StudentBases[i].SizeGb + " GB)");
             tStudent.SelectedIndex = 2;
-            tMode.SelectionChanged += delegate { tStudent.IsEnabled = tMode.SelectedIndex != 2; };
+            tStudent.IsEnabled = tMode.SelectedIndex < 2;
+            tMode.SelectionChanged += delegate { tStudent.IsEnabled = tMode.SelectedIndex < 2; };
             tStudent.SelectionChanged += new SelectionChangedEventHandler(delegate(object s, SelectionChangedEventArgs e) { UpdateTrainingEstimate(); });
             left.Children.Add(WpfTheme.TwoCol(WpfTheme.Field("Teacher AI (Researches & Teaches)", tTeacher), WpfTheme.Field("Student Base Size (Receives Weights)", tStudent), 10));
 
@@ -731,7 +733,7 @@ namespace ACTU
 
             left.Children.Add(WpfTheme.SectionHeader("Training Intensity & Time Budget", null));
             TextBlock dummy;
-            Grid gSamp = WpfTheme.SliderRow("Extra Teacher Pairs", 10, 1000, 40, 5, " pairs", out tSamples, out dummy, UpdateTrainingEstimate);
+            Grid gSamp = WpfTheme.SliderRow("Teacher questions", 10, 1000, 40, 5, " pairs", out tSamples, out dummy, UpdateTrainingEstimate);
             Grid gEp   = WpfTheme.SliderRow("Epochs", 1, 10, 3, 1, " ep", out tEpochs, out dummy, UpdateTrainingEstimate);
             Grid gSt   = WpfTheme.SliderRow("Max Backprop Steps", 20, 20000, 60, 10, " steps", out tSteps, out dummy, UpdateTrainingEstimate);
             left.Children.Add(WpfTheme.ThreeCol(gSamp, gEp, gSt, 10));
@@ -819,6 +821,26 @@ namespace ACTU
             custom.Children.Add(WpfTheme.ThreeCol(WpfTheme.Field("Custom vocabulary", tScratchVocab),
                 WpfTheme.Field("Custom batch size", tScratchBatch), WpfTheme.Field("English warmup steps", tScratchEnglish), 8));
             custom.Children.Add(WpfTheme.Field("Custom learning rate", tScratchLr));
+            tTeacherSlots = MakeCombo(new[] { "1", "2", "4" }, 1);
+            custom.Children.Add(WpfTheme.Field("Concurrent ACTU Native teacher questions", tTeacherSlots));
+            TextBox questionLog = new TextBox { IsReadOnly = true, TextWrapping = TextWrapping.Wrap };
+            Action showQuestionLog = delegate
+            {
+                questionLog.Text = System.IO.Path.Combine(ForgeEngine.AgentsDir, ToolsAndMemory.Sanitize(tName.Text), "teacher_questions.jsonl");
+            };
+            tName.TextChanged += delegate { showQuestionLog(); };
+            showQuestionLog();
+            custom.Children.Add(WpfTheme.Field("Teacher question log file", questionLog));
+            Action syncFormats = delegate
+            {
+                bool native = tMode.SelectedIndex == 3;
+                tTeacherSlots.IsEnabled = native;
+                tImportOllama.IsEnabled = !native;
+                tUseTeacher.IsEnabled = tMode.SelectedIndex >= 2;
+                questionLog.IsEnabled = native;
+            };
+            tMode.SelectionChanged += delegate { syncFormats(); };
+            syncFormats();
             trainSettings.Content = custom;
             left.Children.Add(trainSettings);
 
@@ -864,7 +886,7 @@ namespace ACTU
             right.Children.Add(WpfTheme.Field("Extra Custom Rules / Directives", tRules));
 
             // Time Estimate + Start Buttons + Live Stats + DirectX Loss Curve
-            right.Children.Add(WpfTheme.SectionHeader("Time Estimate & Live Neural Backpropagation", null));
+            right.Children.Add(WpfTheme.SectionHeader("Training progress", null));
             Border estBd = new Border { BorderThickness = new Thickness(1), Padding = new Thickness(12, 9, 12, 9), Margin = new Thickness(0, 0, 0, 10) };
             estBd.SetResourceReference(Border.BackgroundProperty, "SurfaceBrush");
             estBd.SetResourceReference(Border.BorderBrushProperty, "LineStrongBrush");
@@ -1018,10 +1040,11 @@ namespace ACTU
                 sJargon.Value = Math.Max(1, Math.Min(10, sp.JargonSkill));
                 sRefusal.Value = Math.Max(1, Math.Min(10, sp.RefusalStrictness));
                 tThinkTags.IsChecked = sp.EnableThinkingTags;
-                tMode.SelectedIndex = sp.TrainingMode == "scratch" ? 2 : sp.TrainingMode == "micro_english" ? 1 : 0;
+                tMode.SelectedIndex = sp.ActuNativeOnly ? 3 : sp.TrainingMode == "scratch" ? 2 : sp.TrainingMode == "micro_english" ? 1 : 0;
                 tUseTeacher.IsChecked = sp.UseTeacherExamples;
                 tUsePublic.IsChecked = sp.UsePublicCurriculum;
                 tImportOllama.IsChecked = sp.ImportToOllama;
+                RestoreChoice(tTeacherSlots, sp.TeacherParallelism.ToString());
                 RestoreChoice(tCurriculumLimit, sp.CurriculumLimit.ToString());
                 RestoreChoice(tTrainSequence, sp.MaxSeqLen.ToString());
                 RestoreChoice(tScratchWidth, sp.ScratchWidth.ToString());
@@ -1046,12 +1069,13 @@ namespace ACTU
         {
             ChildAiSpec sp = new ChildAiSpec();
             sp.Name = string.IsNullOrEmpty(tName.Text.Trim()) ? "NovaUnit01" : tName.Text.Trim();
-            sp.TrainingMode = (tMode.SelectedIndex == 2) ? "scratch" : (tMode.SelectedIndex == 1 ? "micro_english" : "qlora");
+            sp.ActuNativeOnly = tMode.SelectedIndex == 3;
+            sp.TrainingMode = (tMode.SelectedIndex >= 2) ? "scratch" : (tMode.SelectedIndex == 1 ? "micro_english" : "qlora");
             GgufCatalogEntry tc = LlamaEngine.Catalog[Math.Max(0, tTeacher.SelectedIndex)];
             sp.TeacherGgufFile = tc.FileName; sp.TeacherGgufUrl = tc.DirectUrl;
             int stuIdx = sp.TrainingMode == "micro_english" ? 0 : Math.Max(0, tStudent.SelectedIndex);
             StudentBaseSpec sb = LlamaEngine.StudentBases[stuIdx];
-            sp.TierLabel = sp.TrainingMode == "scratch" ? "RAW EXPERIMENTAL BABY GPT" : sb.TierLabel;
+            sp.TierLabel = sp.ActuNativeOnly ? "ACTU Native" : sp.TrainingMode == "scratch" ? "Custom random-weight" : sb.TierLabel;
             sp.StudentHfRepoId = sb.HfRepoId; sp.BaseGgufFile = sb.MatchingGgufFile; sp.BaseGgufUrl = sb.MatchingGgufUrl;
             sp.Purpose = tPurpose.Text.Trim();
             sp.DatasetSamples = (int)Math.Round(tSamples.Value);
@@ -1061,7 +1085,8 @@ namespace ACTU
             {
                 sp.UseTeacherExamples = tUseTeacher.IsChecked == true;
                 sp.UsePublicCurriculum = tUsePublic.IsChecked == true;
-                sp.ImportToOllama = tImportOllama.IsChecked == true;
+                sp.ImportToOllama = !sp.ActuNativeOnly && tImportOllama.IsChecked == true;
+                if (tTeacherSlots != null) sp.TeacherParallelism = int.Parse(tTeacherSlots.SelectedItem.ToString());
                 sp.CurriculumLimit = int.Parse(tCurriculumLimit.SelectedItem.ToString());
                 sp.MaxSeqLen = int.Parse(tTrainSequence.SelectedItem.ToString());
                 sp.ScratchWidth = int.Parse(tScratchWidth.SelectedItem.ToString());
@@ -1149,7 +1174,7 @@ namespace ACTU
             Button openKnowB = WpfTheme.Btn("Open knowledge\\", "OkBtn");
             openKnowB.Padding = new Thickness(7, 3, 7, 3); openKnowB.FontSize = 10.5;
             openKnowB.Click += new RoutedEventHandler(delegate(object s, RoutedEventArgs e) { Process.Start("explorer.exe", ToolsAndMemory.KnowledgeDir); });
-            left.Children.Add(WpfTheme.SectionHeader("Timed Knowledge Harvester", openKnowB));
+            left.Children.Add(WpfTheme.SectionHeader("Knowledge Scraper", openKnowB));
 
             rFolderLbl = new TextBlock { Text = "Folder: " + ToolsAndMemory.KnowledgeDir, FontFamily = WpfTheme.FontMono, FontSize = 10, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 8) };
             rFolderLbl.SetResourceReference(TextBlock.ForegroundProperty, "MutedBrush");
@@ -1170,8 +1195,8 @@ namespace ACTU
             left.Children.Add(WpfTheme.Field("Scrape ANY Website(s) (Paste URLs, comma-separated -- Sitemap + Stealth Spider)", rSeedUrls));
 
             rFollowOutboundChk = new CheckBox { Content = "Follow Outbound Links Across Other Sites (Scrape ANY Site Ever)", IsChecked = true, Margin = new Thickness(0, 0, 0, 5) };
-            rCommonCrawlChk = new CheckBox { Content = "Common Crawl Ctrl+A WET Firehose (Text-Only Multi-Gzip -> 1,000+ Sites/sec!)", IsChecked = true, Margin = new Thickness(0, 0, 0, 5) };
-            rBulkStreamsChk = new CheckBox { Content = "Hugging Face Direct Parquet CDN + Arrow C++ + FTS5 (1,000+/sec!)", IsChecked = true, Margin = new Thickness(0, 0, 0, 5) };
+            rCommonCrawlChk = new CheckBox { Content = "Common Crawl web text", IsChecked = true, Margin = new Thickness(0, 0, 0, 5) };
+            rBulkStreamsChk = new CheckBox { Content = "Public dataset bulk download", IsChecked = true, Margin = new Thickness(0, 0, 0, 5) };
             rWorldModeChk = new CheckBox { Content = "Omniscient Mode: Scrape Bits of EVERYTHING in the World (24 Domains)", IsChecked = true, Margin = new Thickness(0, 0, 0, 5) };
             rEnglishOnlyChk = new CheckBox { Content = "Strict English Language Filter (Fluent English Only)", IsChecked = true, Margin = new Thickness(0, 0, 0, 5) };
             rUnlimitedChk = new CheckBox { Content = "UNLIMITED Items Until Time Limit / Storage Cap", IsChecked = true, Margin = new Thickness(0, 0, 0, 6) };
@@ -1195,7 +1220,7 @@ namespace ACTU
 
             rModeCombo = MakeCombo(new string[] {
                 "1. SCRAPE FULL-THROTTLE -> THEN LOCAL AI VERIFY TRUTH (Default)",
-                "2. HYPER-TURBO AUTO-ACCEPT (Skip AI Check -- Raw Max Speed)",
+                "Collect without AI verification",
                 "3. LIVE AI VERIFY WHILE SCRAPING"
             }, 0);
             left.Children.Add(WpfTheme.Field("Scrape & Fact-Check Mode", rModeCombo));
@@ -1208,7 +1233,7 @@ namespace ACTU
 
             TextBlock dbw;
             left.Children.Add(WpfTheme.SliderRow("Target Download Bandwidth (300 Mbps Down / 30 Up Profile)", 50, 1000, 300, 25, " Mbps", out rBandwidthSlider, out dbw, delegate() { ResearchEngine.MaxDownloadMbps = (int)Math.Round(rBandwidthSlider.Value); }));
-            left.Children.Add(WpfTheme.SliderRow("Parallel Hyper-Workers (Up to 48 Threads!)", 4, 48, 32, 2, " threads", out rWorkersSlider, out dw, delegate() { ResearchEngine.ParallelWorkers = (int)Math.Round(rWorkersSlider.Value); }));
+            left.Children.Add(WpfTheme.SliderRow("Parallel workers", 4, 48, 32, 2, " threads", out rWorkersSlider, out dw, delegate() { ResearchEngine.ParallelWorkers = (int)Math.Round(rWorkersSlider.Value); }));
             left.Children.Add(WpfTheme.SliderRow("Scrape Time Limit (Minutes -- Runs Full Duration)", 1, 360, 15, 1, " min", out rMinutes, out dm, null));
             left.Children.Add(WpfTheme.SliderRow("Storage Cap (MiB)", 100, 102400, 102400, 100, " MB", out rCapMb, out dc, delegate() { ResearchEngine.MaxStorageCapMb = (int)Math.Round(rCapMb.Value); }));
             left.Children.Add(WpfTheme.SliderRow("Min Accuracy Score (Below = Deep-Dive / Filter)", 50, 95, 75, 5, "%", out rAccSlider, out da, delegate() { ResearchEngine.MinAccuracyThreshold = (int)Math.Round(rAccSlider.Value); }));
@@ -1226,7 +1251,7 @@ namespace ACTU
 
             left.Children.Add(WpfTheme.SectionHeader("14 Free English Knowledge Sources", null));
             rWiki      = new CheckBox { Content = "Wikipedia Batch Search (15 Full Articles/Call)", IsChecked = true, Margin = new Thickness(0, 0, 0, 4) };
-            rWikiRand  = new CheckBox { Content = "Wikipedia Random World Firehose (20/Call)", IsChecked = true, Margin = new Thickness(0, 0, 0, 4) };
+            rWikiRand  = new CheckBox { Content = "Wikipedia random articles", IsChecked = true, Margin = new Thickness(0, 0, 0, 4) };
             rSimpleWiki= new CheckBox { Content = "Simple English Wikipedia (Clear English Baseline)", IsChecked = true, Margin = new Thickness(0, 0, 0, 4) };
             rWeb       = new CheckBox { Content = "Live Web Articles (DuckDuckGo + Full Page)", IsChecked = true, Margin = new Thickness(0, 0, 0, 4) };
             rSo        = new CheckBox { Content = "Stack Overflow Top Accepted Answers", IsChecked = true, Margin = new Thickness(0, 0, 0, 4) };
@@ -1416,7 +1441,7 @@ namespace ACTU
             Border actBd = new Border { BorderThickness = new Thickness(0, 0, 0, 1), Padding = new Thickness(16, 8, 16, 8) };
             actBd.SetResourceReference(Border.BackgroundProperty, "WellBrush");
             actBd.SetResourceReference(Border.BorderBrushProperty, "LineBrush");
-            rActivityLbl = new TextBlock { Text = "[IDLE] Pick a topic, choose how many minutes to scrape, and click START TIMED MASSIVE SCRAPE.", FontFamily = WpfTheme.FontMono, FontSize = 11.5, TextWrapping = TextWrapping.Wrap };
+            rActivityLbl = new TextBlock { Text = "Choose a topic and a scraper strategy.", FontFamily = WpfTheme.FontMono, FontSize = 11.5, TextWrapping = TextWrapping.Wrap };
             rActivityLbl.SetResourceReference(TextBlock.ForegroundProperty, "SignalBrush");
             actBd.Child = rActivityLbl;
             DockPanel.SetDock(actBd, Dock.Top);
@@ -1514,7 +1539,7 @@ namespace ACTU
             {
                 Border emp = new Border { BorderThickness = new Thickness(1), Padding = new Thickness(16) };
                 emp.SetResourceReference(Border.BorderBrushProperty, "LineStrongBrush");
-                TextBlock et = new TextBlock { Text = "No scraped files matching filter yet. Choose your topic & scrape duration on the left and click START TIMED MASSIVE SCRAPE. Everything saves directly inside " + ToolsAndMemory.KnowledgeDir, TextWrapping = TextWrapping.Wrap };
+                TextBlock et = new TextBlock { Text = "No sources match this filter. Start research to collect more. Files are saved in " + ToolsAndMemory.KnowledgeDir, TextWrapping = TextWrapping.Wrap };
                 et.SetResourceReference(TextBlock.ForegroundProperty, "MutedBrush");
                 emp.Child = et;
                 rFeedPanel.Children.Add(emp);
@@ -1714,6 +1739,9 @@ namespace ACTU
             cAgentCombo = new ComboBox();
             cAgentCombo.SelectionChanged += new SelectionChangedEventHandler(delegate(object s, SelectionChangedEventArgs e) { OnChatAgentChanged(); });
             insp.Children.Add(cAgentCombo);
+            Button nativeImport = WpfTheme.Btn("Import ACTU Native model", null);
+            nativeImport.Click += delegate { ImportNativeModel(nativeImport); };
+            insp.Children.Add(nativeImport);
             Button ollamaImport = WpfTheme.Btn("Add to Ollama Chat", "PrimaryBtn");
             ollamaImport.Click += delegate { ImportOllamaModel(ollamaImport); };
             insp.Children.Add(ollamaImport);
@@ -1784,6 +1812,42 @@ namespace ACTU
             RegisterModule("03", g);
         }
 
+        private void ImportNativeModel(Button button)
+        {
+            if (ForgeEngine.TrainRunning) { MessageBox.Show("Wait for training to finish before importing a model."); return; }
+            string source = PickFile("ACTU Native model (*.actumodel)|*.actumodel");
+            if (string.IsNullOrEmpty(source)) return;
+            button.IsEnabled = false;
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                try
+                {
+                    string python = ForgeEngine.GetTrainerPythonExe();
+                    if (string.IsNullOrEmpty(python)) throw new InvalidOperationException("Set up the Python trainer in Hardware first.");
+                    string script = System.IO.Path.Combine(ForgeEngine.TrainerDir, "infer_scratch.py");
+                    string input = HardwareEngine.RunProcessCapture(python, QuoteProcessArgument(script) +
+                        " --describe-native --ckpt " + QuoteProcessArgument(source), 60000).Trim();
+                    var description = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(input);
+                    string displayName = Convert.ToString(description["name"]);
+                    string uniqueName = displayName + " " + Guid.NewGuid().ToString("N").Substring(0, 6);
+                    string folder = System.IO.Path.Combine(ForgeEngine.AgentsDir, ToolsAndMemory.Sanitize(uniqueName));
+                    Directory.CreateDirectory(folder);
+                    string model = System.IO.Path.Combine(folder, "model.actumodel");
+                    File.Copy(source, model);
+                    ForgeEngine.SaveAgent(new ChildAiSpec
+                    {
+                        Name = uniqueName, Purpose = Convert.ToString(description["purpose"]),
+                        TierLabel = "ACTU Native", TrainingMode = "scratch", ActuNativeOnly = true, ImportToOllama = false,
+                        ScratchCheckpointPath = model, ContextLen = Convert.ToInt32(description["context"]),
+                        FinalTrainingLoss = Convert.ToDouble(description["validation_loss"], CultureInfo.InvariantCulture)
+                    });
+                    Ui(delegate { RefreshAllDropdowns(); MessageBox.Show("Added " + uniqueName + " to Workbench."); });
+                }
+                catch (Exception ex) { Ui(delegate { MessageBox.Show("Could not import the ACTU Native model. " + ex.Message); }); }
+                finally { Ui(delegate { button.IsEnabled = true; }); }
+            });
+        }
+
         private bool ExportingOllama;
         private void ImportOllamaModel(Button button)
         {
@@ -1846,7 +1910,7 @@ namespace ACTU
             ChildAiSpec sp = GetSelectedChatAgent();
             if (sp == null) { cBadgeLbl.Text = "Train an AI in 01 Train New AI first"; cMemBox.Text = ""; return; }
             if (!string.IsNullOrEmpty(sp.ScratchCheckpointPath) && File.Exists(sp.ScratchCheckpointPath))
-                cBadgeLbl.Text = "FROM-SCRATCH GPT (" + sp.TrainedSteps + " steps, loss " + sp.FinalTrainingLoss.ToString("F3", CultureInfo.InvariantCulture) + ")";
+                cBadgeLbl.Text = (sp.ActuNativeOnly ? "ACTU Native (" : "Random-weight student (") + sp.TrainedSteps + " steps, loss " + sp.FinalTrainingLoss.ToString("F3", CultureInfo.InvariantCulture) + ")";
             else if (!string.IsNullOrEmpty(sp.LoraAdapterPath) && File.Exists(sp.LoraAdapterPath))
                 cBadgeLbl.Text = "TRAINED GGUF LORA (" + sp.TrainedSteps + " steps, loss " + sp.FinalTrainingLoss.ToString("F3", CultureInfo.InvariantCulture) + ")";
             else
@@ -2039,8 +2103,9 @@ namespace ACTU
                     if (sp.TrainingMode == "scratch" && !string.IsNullOrEmpty(sp.ScratchCheckpointPath) && File.Exists(sp.ScratchCheckpointPath))
                     {
                         Stopwatch sw = Stopwatch.StartNew();
-                        string sources = sp.IncludeVerifiedResearch ? ToolsAndMemory.QueryIndexedKnowledge(msg, 5200) : "";
-                        string rep = !string.IsNullOrEmpty(sources) ? "From your saved Knowledge Scraper sources:\n\n" + sources :
+                        string identity = sp.ActuNativeOnly ? TeacherCurriculum.IdentityAnswer(sp, msg) : "";
+                        string sources = string.IsNullOrEmpty(identity) && sp.IncludeVerifiedResearch ? ToolsAndMemory.QueryIndexedKnowledge(msg, 5200) : "";
+                        string rep = !string.IsNullOrEmpty(identity) ? identity : !string.IsNullOrEmpty(sources) ? "From your saved Knowledge Scraper sources:\n\n" + sources :
                             HardwareEngine.RunProcessCapture(ForgeEngine.GetTrainerPythonExe(),
                             "\"" + System.IO.Path.Combine(ForgeEngine.TrainerDir, "infer_scratch.py") + "\" --ckpt \"" + sp.ScratchCheckpointPath + "\" --prompt \"" + msg.Replace("\"", "'") + "\" --temp " + temp.ToString(CultureInfo.InvariantCulture), 30000).Trim();
                         sw.Stop();

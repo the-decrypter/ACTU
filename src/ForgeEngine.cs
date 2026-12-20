@@ -51,6 +51,8 @@ namespace ACTU
         public string LoraAdapterPath = "";
         public string ScratchCheckpointPath = "";
         public string ScratchGgufPath = "";
+        public bool ActuNativeOnly = false;
+        public int TeacherParallelism = 2;
         public bool ImportToOllama = true;
         public string OllamaModelName = "";
         public bool UseTeacherExamples = true;
@@ -258,7 +260,7 @@ namespace ACTU
         public static TrainingEstimate EstimateTrainingBreakdown(ChildAiSpec spec, HardwareProfile hp)
         {
             TrainingEstimate est = new TrainingEstimate();
-            bool hasCuda = (hp != null && hp.GpuVendor == "NVIDIA" && hp.VramTotalMb >= 5500);
+            bool hasCuda = (hp != null && hp.GpuVendor == "NVIDIA" && (spec.ActuNativeOnly || hp.VramTotalMb >= 5500));
 
             double secPerStep = hasCuda ? 2.0 : 14.0;
             for (int i = 0; i < LlamaEngine.StudentBases.Length; i++)
@@ -291,7 +293,7 @@ namespace ACTU
                 "ESTIMATED TOTAL: ~" + Theme.FormatSeconds(est.TotalSeconds) +
                 "   [ Teacher Distill: ~" + Theme.FormatSeconds(est.TeacherSeconds) +
                 "  |  Weight Training (" + est.PlannedSteps + " steps): ~" + Theme.FormatSeconds(est.TrainSeconds) +
-                "  |  GGUF Export: ~" + Theme.FormatSeconds(est.ConvertSeconds) + " ]" +
+                (spec.ActuNativeOnly ? "  |  Save model: ~" : "  |  GGUF Export: ~") + Theme.FormatSeconds(est.ConvertSeconds) + " ]" +
                 (hasCuda ? "  (GPU CUDA)" : "  (CPU Mode)");
             return est;
         }
@@ -546,6 +548,11 @@ namespace ACTU
             send("PREP", 2, 0, 1, 0, initialEst.TotalSeconds, "======================================================================");
 
             string mode = spec.TrainingMode == "scratch" ? "scratch" : "qlora";
+            if (spec.ActuNativeOnly && (hp == null || hp.GpuVendor != "NVIDIA"))
+            {
+                send("ERROR", 0, 0, 1, 0, 0, "ACTU Native training requires an NVIDIA CUDA GPU.");
+                return false;
+            }
             string trainScript = Path.Combine(TrainerDir, "train_student.py");
             Action<string> setupLog = delegate(string message)
             {
@@ -604,7 +611,7 @@ namespace ACTU
             string sysCompact = BuildCompactSystemPrompt(spec, hp).Replace("\"", "'").Replace("\r", " ").Replace("\n", " ");
             string curriculumKey = ser.Serialize(new object[] {
                 spec.Name, spec.Creator, sysCompact, spec.TeacherGgufFile, spec.DatasetSamples,
-                spec.WebTopics, spec.CustomUrls, spec.LocalKnowledgePath, spec.IncludeVerifiedResearch, spec.UseTeacherExamples
+                spec.WebTopics, spec.CustomUrls, spec.LocalKnowledgePath, spec.IncludeVerifiedResearch, spec.UseTeacherExamples, spec.ActuNativeOnly
             });
             Dictionary<string, string> resume = null;
             if (File.Exists(resumePath))
@@ -765,8 +772,11 @@ namespace ACTU
                 AddEnglishIdentityAnchors(dataset, spec, hp);
 
                 if (CancelTrainRequested) return false;
-                bool teacherUp = LlamaEngine.StartModel(teacherPath, "", 4096, spec.GpuLayers,
-                    delegate(string m) { send("TEACHER_DISTILL", 34, 0, spec.DatasetSamples, 0, initialEst.TotalSeconds, m); });
+                Action<string> teacherLog = delegate(string m) { send("TEACHER_DISTILL", 34, 0, spec.DatasetSamples, 0, initialEst.TotalSeconds, m); };
+                int slots = Math.Max(1, Math.Min(4, spec.TeacherParallelism));
+                bool teacherUp = spec.ActuNativeOnly
+                    ? LlamaEngine.StartModelParallel(teacherPath, "", 4096 * slots, 99, slots, teacherLog, true)
+                    : LlamaEngine.StartModel(teacherPath, "", 4096, spec.GpuLayers, teacherLog);
 
                 if (!teacherUp)
                 {
@@ -778,6 +788,18 @@ namespace ACTU
                 int anchorCount = dataset.Count;
                 try
                 {
+                    if (spec.ActuNativeOnly)
+                    {
+                        string questionLog = Path.Combine(agentDir, "teacher_questions.jsonl");
+                        send("TEACHER_DISTILL", 34, 0, spec.DatasetSamples, 0, initialEst.TotalSeconds, "Teacher question log: " + questionLog);
+                        dataset.AddRange(TeacherCurriculum.Ask(spec, corpusStr, questionLog, delegate { return CancelTrainRequested; },
+                            delegate(int completed, int total, string message)
+                            {
+                                send("TEACHER_DISTILL", 35 + completed * 20 / Math.Max(1, total), completed, total, 0, 0, message);
+                            }));
+                    }
+                    else
+                    {
                     Stopwatch distillWatch = Stopwatch.StartNew();
                     int targetGen = Math.Max(10, spec.DatasetSamples);
                     for (int i = 1; i <= targetGen && !CancelTrainRequested; i++)
@@ -825,6 +847,7 @@ namespace ACTU
                         send("TEACHER_DISTILL", pct, i, targetGen, 0, totalRem,
                             "Teacher distilled pair " + i + "/" + targetGen + " (" + dataset.Count + " anchor+teacher pairs | " + secPerPair.ToString("F1", CultureInfo.InvariantCulture) + "s/pair)");
                     }
+                    }
                 }
 
                 finally
@@ -832,7 +855,7 @@ namespace ACTU
                     LlamaEngine.StopServer();
                 }
                 if (CancelTrainRequested) return false;
-                if (dataset.Count == anchorCount)
+                if (dataset.Count <= anchorCount + (spec.ActuNativeOnly ? 1 : 0))
                 {
                     send("ERROR", 0, 0, 1, 0, 0, "[ERROR] The teacher did not return any usable training examples.");
                     return false;
@@ -881,6 +904,9 @@ namespace ACTU
                 "--system-prompt \"" + sysCompact + "\" " +
                 "--epochs " + spec.TrainingEpochs + " " +
                 "--max-steps " + spec.MaxSteps + tuningArgs;
+            if (spec.ActuNativeOnly)
+                pyArgs += " --native-artifact --expect-cuda --student-purpose "
+                    + MainWindow.QuoteProcessArgument(spec.Purpose) + " --student-display-name " + MainWindow.QuoteProcessArgument(spec.Name);
             pyArgs += " --curriculum-limit " + spec.CurriculumLimit;
             if (spec.UsePublicCurriculum && File.Exists(ResearchEngine.PublicDatasetPath))
                 pyArgs += " --public-dataset \"" + ResearchEngine.PublicDatasetPath + "\"";
@@ -984,7 +1010,7 @@ namespace ACTU
             spec.OllamaModelName = "";
             SaveAgent(spec);
             string ollamaStatus = "";
-            if (spec.ImportToOllama && !CancelTrainRequested)
+            if (spec.ImportToOllama && !spec.ActuNativeOnly && !CancelTrainRequested)
             {
                 send("EXPORT", 99, lastStep, Math.Max(1, lastStep), lastLoss, 0, "Adding the trained model to local Ollama...");
                 try

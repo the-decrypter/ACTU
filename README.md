@@ -116,3 +116,27 @@ models after training and shows the name to select in Ollama's model picker.
 For a model that is already trained, select it in **03 Workbench** and
 click **Add to Ollama Chat**. If the name is taken, ACTU chooses a distinct
 name. Use **Save Ollama export files** for a portable package instead.
+
+## ACTU 6: ACTU Native
+
+Choose **ACTU Native** in **Train New AI**. This student starts with random
+weights and writes an ACTU model file with the extension **.actumodel**.
+Use **03 Workbench** to chat or import one of these files. Choose a GGUF
+training mode when you want an Ollama export.
+
+Set the number of teacher questions and the number to run concurrently in
+the training settings. Enter subject priorities in **Extra Quick Web Topics**
+and a role in **Primary Purpose**. The teacher receives concrete questions
+about writing, coding, websites, and other subjects. Some questions request
+a new example based on an earlier answer. The training console shows each
+question and the selected model's folder stores a full question and answer
+record in **teacher_questions.jsonl**.
+
+The desktop app verifies GPU offload for the teacher and requires CUDA for
+the ACTU Native student. Use a smaller teacher or fewer slots if the selected
+parent does not fit in GPU memory. The student can combine teacher answers,
+verified web research, public training pairs, and your own JSONL curriculum.
+
+Setup has an optional ACTU Native training preference. **Settings & Updates**
+can change the preference later. The separate GGUF and QLoRA training paths
+remain available.

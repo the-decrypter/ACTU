@@ -1,8 +1,8 @@
-; ACTU (AI Creation Tool for the User) v5.9.1 -- Official Inno Setup Installer
+; ACTU (AI Creation Tool for the User) v6.0.0 -- Official Inno Setup Installer
 ; Upgrades the installed ACTU files in place.
 
 #define MyAppName "ACTU - AI Creation Tool for the User"
-#define MyAppVersion "5.9.1"
+#define MyAppVersion "6.0.0"
 #define MyAppPublisher "the-decrypter / ACTU"
 #define MyAppExeName "ACTU.exe"
 
@@ -39,6 +39,8 @@ Name: "taskbarpin"; Description: "Pin ACTU to Windows Taskbar"; GroupDescription
 Name: "startup"; Description: "Launch ACTU automatically when Windows starts"; GroupDescription: "Shortcuts and Pinning:"; Flags: unchecked
 Name: "autodeps"; Description: "Auto-detect PC hardware and verify local AI engine (skips anything already installed)"; GroupDescription: "Universal Hardware Setup:"; Flags: checkedonce
 
+Name: "nativeprofile"; Description: "Start in ACTU Native training mode"; GroupDescription: "Training preferences:"; Flags: unchecked
+
 [Dirs]
 Name: "{app}\knowledge"
 
@@ -66,4 +68,17 @@ Name: "{userstartup}\ACTU"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{a
 [Run]
 Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\bootstrap_deps.ps1"" -AppDir ""{app}"" -PinTaskbar 1"; StatusMsg: "Verifying hardware and local AI engine (skipping already installed)..."; Flags: runhidden waituntilterminated; Tasks: autodeps and taskbarpin
 Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\bootstrap_deps.ps1"" -AppDir ""{app}"" -PinTaskbar 0"; StatusMsg: "Verifying hardware and local AI engine (skipping already installed)..."; Flags: runhidden waituntilterminated; Tasks: autodeps and not taskbarpin
-Filename: "{app}\{#MyAppExeName}"; Description: "Launch ACTU v5.9.1"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#MyAppExeName}"; Description: "Launch ACTU v6.0.0"; Flags: nowait postinstall skipifsilent
+
+
+[Code]
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if (CurStep = ssPostInstall) and not WizardSilent then
+  begin
+    if WizardIsTaskSelected('nativeprofile') then
+      SaveStringToFile(ExpandConstant('{app}\setup_profile.txt'), 'native', False)
+    else
+      SaveStringToFile(ExpandConstant('{app}\setup_profile.txt'), 'standard', False);
+  end;
+end;

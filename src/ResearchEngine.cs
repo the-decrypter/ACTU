@@ -1514,7 +1514,7 @@ namespace ACTU
                         "--knowledge-dir \"" + ResearchDir + "\" " +
                         "--pending-file \"" + pendingPath + "\" " +
                         "--port " + LlamaEngine.ServerPort + " " +
-                        "--slots " + slots + " --batch-size 45 " +
+                        "--slots " + slots + (IsFocusedWebRun ? " --batch-size 16 " : " --batch-size 45 ") +
                         "--min-score " + Math.Max(batchPath == null ? 0 : 75, MinAccuracyThreshold) + " " +
                         "--domain \"" + domain.Replace("\"", " ") + "\" " +
                         "--auto-accept " + (AutoAcceptKnowledge ? "1" : "0");
@@ -1789,7 +1789,7 @@ namespace ACTU
             if (useBooks)      tasks.Add(delegate() { merge(FetchGutenbergBooks(query, 15)); });
 
             RunParallelActions(tasks, 8500);
-            return found;
+            lock (foundLock) return new List<ResearchFactItem>(found);
         }
 
         private static void RunParallelActions(List<Action> actions, int waitTimeoutMs)

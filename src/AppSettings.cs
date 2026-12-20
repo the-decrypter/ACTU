@@ -9,20 +9,26 @@ namespace ACTU
     {
         public bool CheckForUpdatesAtLaunch = true;
         public int PublicDatasetLimit = 25000;
+        public bool DefaultNativeTraining = false;
         private static readonly string SettingsPath = Path.Combine(LlamaEngine.AppDataDir, "app_settings.json");
 
         public static AppSettings Load()
         {
+            var settings = new AppSettings();
             try
             {
-                if (File.Exists(SettingsPath))
-                    return new JavaScriptSerializer().Deserialize<AppSettings>(File.ReadAllText(SettingsPath)) ?? new AppSettings();
+                bool saved = File.Exists(SettingsPath);
+                if (saved)
+                    settings = new JavaScriptSerializer().Deserialize<AppSettings>(File.ReadAllText(SettingsPath)) ?? settings;
+                string preference = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "setup_profile.txt");
+                if (File.Exists(preference) && (!saved || File.GetLastWriteTimeUtc(preference) > File.GetLastWriteTimeUtc(SettingsPath)))
+                    settings.DefaultNativeTraining = File.ReadAllText(preference).Trim() == "native";
             }
             catch (Exception ex)
             {
                 if (!(ex is IOException || ex is UnauthorizedAccessException || ex is ArgumentException || ex is InvalidOperationException)) throw;
             }
-            return new AppSettings();
+            return settings;
         }
 
         public void Save()

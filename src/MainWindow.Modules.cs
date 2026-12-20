@@ -198,7 +198,7 @@ namespace ACTU
             RegisterModule("04", root);
         }
 
-        private static string QuoteProcessArgument(string value)
+        internal static string QuoteProcessArgument(string value)
         {
             string quote = ((char)34).ToString();
             string slash = ((char)92).ToString();
@@ -1027,6 +1027,7 @@ namespace ACTU
             top.Children.Add(WpfTheme.SectionHeader("GitHub Releases Auto-Updater (Installed: ACTU v" + Theme.AppVersion + ")", null));
 
             CheckBox launchCheck = new CheckBox { Content = "Check for updates on launch", IsChecked = UserSettings.CheckForUpdatesAtLaunch };
+            CheckBox defaultNative = new CheckBox { Content = "Open Train New AI in ACTU Native mode", IsChecked = UserSettings.DefaultNativeTraining };
             TextBox datasetDefault = new TextBox { Text = UserSettings.PublicDatasetLimit.ToString() };
             Button saveSettings = WpfTheme.Btn("Save settings", null);
             saveSettings.Click += delegate
@@ -1039,6 +1040,7 @@ namespace ACTU
                 }
                 UserSettings.CheckForUpdatesAtLaunch = launchCheck.IsChecked == true;
                 UserSettings.PublicDatasetLimit = limit;
+                UserSettings.DefaultNativeTraining = defaultNative.IsChecked == true;
                 try
                 {
                     UserSettings.Save();
@@ -1048,6 +1050,7 @@ namespace ACTU
                 catch (Exception ex) { MessageBox.Show(ex.Message, "Could not save settings"); }
             };
             top.Children.Add(launchCheck);
+            top.Children.Add(defaultNative);
             top.Children.Add(WpfTheme.Field("Default public dataset size", datasetDefault));
             top.Children.Add(saveSettings);
 

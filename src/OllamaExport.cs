@@ -176,6 +176,7 @@ namespace ACTU
 
         private static bool GetWeights(ChildAiSpec agent, out string basePath, out string adapter)
         {
+            if (agent.ActuNativeOnly) throw new InvalidOperationException("ACTU Native models open in ACTU Workbench. Choose the GGUF training format for Ollama.");
             bool standalone = !string.IsNullOrEmpty(agent.ScratchGgufPath) && File.Exists(agent.ScratchGgufPath);
             basePath = standalone ? agent.ScratchGgufPath : Path.Combine(LlamaEngine.GgufDir, agent.BaseGgufFile ?? "");
             adapter = standalone ? "" : agent.LoraAdapterPath;
