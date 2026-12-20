@@ -32,7 +32,7 @@ $argsList = @(
     "/reference:$wpf\PresentationFramework.dll"
 ) + $sources
 
-Write-Host "[Compile] Building 100% Pure Native DirectX WPF ACTU.exe v5.4.1 (Zero HTML / Zero Browser)..."
+Write-Host "[Compile] Building 100% Pure Native DirectX WPF ACTU.exe v5.5.0 (Zero HTML / Zero Browser)..."
 & $csc @argsList
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 Write-Host "[OK] Compiled standalone native desktop app: $exeOut"

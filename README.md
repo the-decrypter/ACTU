@@ -1,8 +1,8 @@
-# ACTU v5.4.1 -- AI Creation Tool for the User
+# ACTU v5.5.0 -- AI Creation Tool for the User
 
 A **100% pure native DirectX WPF Windows desktop application (`ACTU.exe`)** with **14 workstation modules**, **zero HTML/browser wrappers**, **zero accounts**, and an **auto-uninstalling Inno Setup Windows installer** (`ACTU-Setup.exe`).
 
-## What's New in v5.4.1
+## What's New in v5.5.0
 * **02 Massive 10-Source Timed Knowledge Harvester (Saves to `<AppDir>\knowledge\`):**
   * Choose a broad topic (`coding`, `pc hardware`, `cybersecurity`, etc.), set your **Scrape Time Budget (1–180 min)**, **Storage Cap (50–5000 MB)**, and **Min Accuracy Threshold (50%–95%)**.
   * Scrapes **10 free zero-API-key sources** simultaneously: Live Web Articles, Wikipedia Full Articles, Stack Overflow Accepted Answers, GitHub Starred Repo READMEs, arXiv Papers, Hacker News, Reddit Public JSON, Dev.to Tech Articles, Wikibooks Textbooks, and Crossref Academic Abstracts.
