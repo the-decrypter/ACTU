@@ -140,3 +140,9 @@ verified web research, public training pairs, and your own JSONL curriculum.
 Setup has an optional ACTU Native training preference. **Settings & Updates**
 can change the preference later. The separate GGUF and QLoRA training paths
 remain available.
+
+ACTU 6.0.1 supports an ACTU Native budget of up to 2,000,000,000 questions and
+1–12 simultaneous requests. Increase slots only while the GPU can fit the
+teacher and its per-request context. The question log is cumulative, while
+the trainer retains a bounded sample. Use **Train on answers collected**
+to finish the current batch and move on to training before reaching the budget.

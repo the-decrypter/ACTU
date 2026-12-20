@@ -65,61 +65,92 @@ namespace ACTU
             return "My name is " + spec.Name + ". My purpose is: " + spec.Purpose + ".";
         }
 
-        internal static List<Question> Build(ChildAiSpec spec)
+        internal static IEnumerable<Question> Build(ChildAiSpec spec)
         {
             var subjects = new List<string>();
             if (!string.IsNullOrWhiteSpace(spec.WebTopics))
                 subjects.AddRange(spec.WebTopics.Split(',').Select(topic => topic.Trim()).Where(topic => topic.Length > 0));
             subjects.AddRange(Subjects);
             subjects = subjects.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-            var questions = new List<Question>();
-            questions.Add(new Question(1, "What is your name and what are you designed to help with?"));
-            int requested = Math.Max(10, Math.Min(1000, spec.DatasetSamples));
-            foreach (string assignment in Assignments)
-                foreach (string subject in subjects)
-                {
-                    if (questions.Count >= requested) return questions;
-                    questions.Add(new Question(questions.Count + 1, string.Format(assignment, subject)));
-                }
-            return questions;
+            yield return new Question(1, "What is your name and what are you designed to help with?");
+            int requested = GetQuestionBudget(spec);
+            string[] audiences = { "a beginner", "a student familiar with the basics", "an advanced learner", "a practical project team" };
+            string[] contexts = { "a home project", "a classroom", "a small business", "a personal productivity task",
+                "a resource-constrained environment", "a larger collaborative project", "a maintenance task", "a documentation exercise" };
+            long roundSize = (long)subjects.Count * Assignments.Length;
+            for (int id = 2; id <= requested; id++)
+            {
+                long index = id - 2L;
+                long round = index / roundSize;
+                int subject = (int)(index % subjects.Count);
+                int assignment = (int)(index / subjects.Count % Assignments.Length);
+                string question = string.Format(Assignments[assignment], subjects[subject]);
+                if (round > 0)
+                    question += " Write for " + audiences[(int)(round % audiences.Length)] + " working on " +
+                        contexts[(int)(round / audiences.Length % contexts.Length)] +
+                        ". Use a fresh scenario and different worked inputs for example " + id + ".";
+                yield return new Question(id, question);
+            }
+        }
+
+        internal static int GetQuestionBudget(ChildAiSpec spec)
+        {
+            return Math.Max(10, Math.Min(2000000000, spec.NativeQuestionBudget > 0 ? spec.NativeQuestionBudget : spec.DatasetSamples));
         }
 
         internal static List<Dictionary<string, string>> Ask(ChildAiSpec spec, string sources, string ledger, Func<bool> cancelled,
-            Action<int, int, string> status, Func<string, string, string> complete = null)
+            Action<int, int, string> status, Func<string, string, string> complete = null, Func<bool> finish = null)
         {
-            var questions = Build(spec);
+            int total = GetQuestionBudget(spec);
             var all = new List<Dictionary<string, string>>();
             var serializer = new JavaScriptSerializer();
-            int width = Math.Max(1, Math.Min(4, spec.TeacherParallelism));
-            int processed = 0;
-            using (var log = new StreamWriter(ledger, false, new UTF8Encoding(false)))
+            int width = Math.Max(1, Math.Min(12, spec.TeacherParallelism));
+            int maxRetained = Math.Max(256, Math.Min(35000, spec.CurriculumLimit));
+            int processed = 0, acceptedCount = 0, emptyBatches = 0;
+            var random = new Random(60);
+            Dictionary<string, string> latestAnswer = null;
+            string run = Guid.NewGuid().ToString("N");
+            using (var questions = Build(spec).GetEnumerator())
+            using (var log = new StreamWriter(ledger, true, new UTF8Encoding(false)))
             {
-                for (int i = 0; i < questions.Count && !cancelled(); i += width)
+                log.WriteLine(serializer.Serialize(new { type = "run", run, total, slots = width }));
+                while (!cancelled() && (finish == null || !finish()))
                 {
-                    List<Question> batch = questions.GetRange(i, Math.Min(width, questions.Count - i));
+                    if (processed % 240 < width)
+                    {
+                        string driveRoot = Path.GetPathRoot(Path.GetFullPath(ledger));
+                        if (new DriveInfo(driveRoot).AvailableFreeSpace < 1024L * 1024L * 1024L)
+                        {
+                            status(processed, total, "Stopped asking questions because free disk space is below 1 GiB.");
+                            break;
+                        }
+                    }
+                    var batch = new List<Question>(width);
+                    while (batch.Count < width && questions.MoveNext()) batch.Add(questions.Current);
+                    if (batch.Count == 0) break;
                     var requests = new List<Task<string>>();
                     for (int j = 0; j < batch.Count; j++)
                     {
                         Question question = batch[j];
                         string previousAnswer = "";
-                        if (question.Id % 5 == 0 && all.Count > 1)
+                        if (question.Id % 5 == 0 && latestAnswer != null)
                         {
-                            var preceding = all[all.Count - 1];
+                            var preceding = latestAnswer;
                             string prior = preceding["instruction"];
                             if (!prior.StartsWith("Show a different example", StringComparison.Ordinal))
                             {
-                                question = new Question(question.Id, "Show a different example that builds on this task: " + prior);
+                                question = new Question(question.Id, "Show a different example that builds on this task: " + prior + " Use a fresh scenario for exercise " + question.Id + ".");
                                 previousAnswer = preceding["output"].Substring(0, Math.Min(800, preceding["output"].Length));
                                 batch[j] = question;
                             }
                         }
-                        log.WriteLine(serializer.Serialize(new { type = "question", id = question.Id, question = question.Text }));
-                        status(processed, questions.Count, (question.Id == 1 ? "Identity example #" : "Asking #") + question.Id + ": " + question.Text);
+                        log.WriteLine(serializer.Serialize(new { type = "question", run, id = question.Id, question = question.Text }));
+                        status(processed, total, (question.Id == 1 ? "Identity example #" : "Asking #") + question.Id + ": " + question.Text);
                         var questionCopy = question;
                         string reference = "";
                         if (sources.Length > 0)
                         {
-                            int offset = (question.Id * 389) % sources.Length;
+                            int offset = (int)((question.Id * 389L) % sources.Length);
                             reference = sources.Substring(offset, Math.Min(850, sources.Length - offset));
                         }
                         string system = "Write an example answer to the user's exact question. The student is " +
@@ -145,17 +176,36 @@ namespace ACTU
                     }
                     log.Flush();
                     Task.WaitAll(requests.ToArray());
+                    int acceptedInBatch = 0;
                     for (int j = 0; j < batch.Count; j++)
                     {
                         string answer = (requests[j].Result ?? "").Trim();
                         bool accepted = answer.Length >= 32;
                         if (accepted)
-                            all.Add(new Dictionary<string, string> { { "instruction", batch[j].Text }, { "output", answer }, { "dataset", "actu-teacher" } });
-                        log.WriteLine(serializer.Serialize(new { type = "answer", id = batch[j].Id, accepted, answer }));
+                        {
+                            acceptedInBatch++;
+                            acceptedCount++;
+                            var pair = new Dictionary<string, string> { { "instruction", batch[j].Text }, { "output", answer }, { "dataset", "actu-teacher" } };
+                            latestAnswer = pair;
+                            if (all.Count < maxRetained) all.Add(pair);
+                            else
+                            {
+                                int slot = random.Next(1, acceptedCount);
+                                if (slot < maxRetained) all[slot] = pair;
+                            }
+                        }
+                        log.WriteLine(serializer.Serialize(new { type = "answer", run, id = batch[j].Id, accepted, answer }));
                         processed++;
                     }
                     log.Flush();
-                    status(processed, questions.Count, "Teacher answered " + all.Count + " of " + processed + " completed questions.");
+                    status(processed, total, "Teacher accepted " + acceptedCount.ToString("N0") + " of " +
+                        processed.ToString("N0") + " questions. Retained " + all.Count.ToString("N0") + " for training.");
+                    emptyBatches = acceptedInBatch == 0 ? emptyBatches + 1 : 0;
+                    if (emptyBatches >= 3)
+                    {
+                        status(processed, total, "Teacher returned no usable answers in three consecutive batches.");
+                        break;
+                    }
                 }
             }
             return all;

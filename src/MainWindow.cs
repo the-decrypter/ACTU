@@ -57,6 +57,7 @@ namespace ACTU
         private CheckBox tUseTeacher, tUsePublic, tImportOllama;
         private ComboBox tScratchWidth, tScratchLayers, tScratchContext, tScratchVocab, tScratchBatch, tScratchEnglish, tScratchLr;
         private ComboBox tCurriculumLimit, tTrainSequence, tTeacherSlots;
+        private TextBox tNativeQuestionBudget;
         protected CheckBox tReuseCurriculum, tIncRes, tCWeb, tCDisk, tCMem, tThinkTags;
         protected List<TraitChip> GoodChips = new List<TraitChip>();
         protected List<TraitChip> BadChips = new List<TraitChip>();
@@ -821,7 +822,17 @@ namespace ACTU
             custom.Children.Add(WpfTheme.ThreeCol(WpfTheme.Field("Custom vocabulary", tScratchVocab),
                 WpfTheme.Field("Custom batch size", tScratchBatch), WpfTheme.Field("English warmup steps", tScratchEnglish), 8));
             custom.Children.Add(WpfTheme.Field("Custom learning rate", tScratchLr));
-            tTeacherSlots = MakeCombo(new[] { "1", "2", "4" }, 1);
+            tTeacherSlots = MakeCombo(new[] { "1", "2", "4", "6", "8", "10", "12" }, 3);
+            tNativeQuestionBudget = new TextBox { Text = "1000", MaxLength = 14 };
+            custom.Children.Add(WpfTheme.Field("ACTU Native question budget (up to 2 billion)", tNativeQuestionBudget));
+            tNativeQuestionBudget.TextChanged += delegate { UpdateTrainingEstimate(); };
+            tTeacherSlots.SelectionChanged += delegate { UpdateTrainingEstimate(); };
+            Button finishQuestions = WpfTheme.Btn("Train on answers collected", null);
+            finishQuestions.Click += delegate
+            {
+                if (ForgeEngine.FinishTeacherQuestions()) tConsole.AppendText("Finishing the current teacher batch before training.\r\n");
+            };
+            custom.Children.Add(finishQuestions);
             custom.Children.Add(WpfTheme.Field("Concurrent ACTU Native teacher questions", tTeacherSlots));
             TextBox questionLog = new TextBox { IsReadOnly = true, TextWrapping = TextWrapping.Wrap };
             Action showQuestionLog = delegate
@@ -835,6 +846,9 @@ namespace ACTU
             {
                 bool native = tMode.SelectedIndex == 3;
                 tTeacherSlots.IsEnabled = native;
+                tNativeQuestionBudget.IsEnabled = native;
+                finishQuestions.IsEnabled = native;
+                tSamples.IsEnabled = !native;
                 tImportOllama.IsEnabled = !native;
                 tUseTeacher.IsEnabled = tMode.SelectedIndex >= 2;
                 questionLog.IsEnabled = native;
@@ -1045,6 +1059,7 @@ namespace ACTU
                 tUsePublic.IsChecked = sp.UsePublicCurriculum;
                 tImportOllama.IsChecked = sp.ImportToOllama;
                 RestoreChoice(tTeacherSlots, sp.TeacherParallelism.ToString());
+                tNativeQuestionBudget.Text = TeacherCurriculum.GetQuestionBudget(sp).ToString(CultureInfo.InvariantCulture);
                 RestoreChoice(tCurriculumLimit, sp.CurriculumLimit.ToString());
                 RestoreChoice(tTrainSequence, sp.MaxSeqLen.ToString());
                 RestoreChoice(tScratchWidth, sp.ScratchWidth.ToString());
@@ -1087,6 +1102,9 @@ namespace ACTU
                 sp.UsePublicCurriculum = tUsePublic.IsChecked == true;
                 sp.ImportToOllama = !sp.ActuNativeOnly && tImportOllama.IsChecked == true;
                 if (tTeacherSlots != null) sp.TeacherParallelism = int.Parse(tTeacherSlots.SelectedItem.ToString());
+                int budget;
+                if (tNativeQuestionBudget != null && int.TryParse(tNativeQuestionBudget.Text, NumberStyles.Integer | NumberStyles.AllowThousands, CultureInfo.CurrentCulture, out budget))
+                    sp.NativeQuestionBudget = budget;
                 sp.CurriculumLimit = int.Parse(tCurriculumLimit.SelectedItem.ToString());
                 sp.MaxSeqLen = int.Parse(tTrainSequence.SelectedItem.ToString());
                 sp.ScratchWidth = int.Parse(tScratchWidth.SelectedItem.ToString());
@@ -1150,6 +1168,11 @@ namespace ACTU
                 return;
             }
             ChildAiSpec sp = CollectTrainerSpec();
+            if (sp.ActuNativeOnly && (sp.NativeQuestionBudget < 10 || sp.NativeQuestionBudget > 2000000000))
+            {
+                MessageBox.Show("Enter a teacher question budget between 10 and 2,000,000,000.");
+                return;
+            }
             tStartBtn.IsEnabled = false;
             WasTraining = true;
             ForgeEngine.StartAsyncTraining(sp, HW);

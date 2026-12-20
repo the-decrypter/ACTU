@@ -53,6 +53,7 @@ namespace ACTU
         public string ScratchGgufPath = "";
         public bool ActuNativeOnly = false;
         public int TeacherParallelism = 2;
+        public int NativeQuestionBudget = 0;
         public bool ImportToOllama = true;
         public string OllamaModelName = "";
         public bool UseTeacherExamples = true;
@@ -155,6 +156,17 @@ namespace ACTU
             return File.Exists(p) ? p : "";
         }
 
+        private static volatile bool FinishTeacherQuestionsRequested;
+        public static bool FinishTeacherQuestions()
+        {
+            lock (TrainLock)
+            {
+                if (!TrainRunning || TrainPhase != "TEACHER_DISTILL" || TrainStep < 1) return false;
+                FinishTeacherQuestionsRequested = true;
+                return true;
+            }
+        }
+
         public static void StopTraining()
         {
             CancelTrainRequested = true;
@@ -201,6 +213,7 @@ namespace ACTU
             if (TrainRunning) return;
             TrainRunning = true;
             CancelTrainRequested = false;
+            FinishTeacherQuestionsRequested = false;
             lock (TrainLock)
             {
                 TrainPhase = "STARTING";
@@ -237,6 +250,7 @@ namespace ACTU
                             TrainEtaSec = ev.EtaSeconds;
                             TrainElapsedSec = ev.ElapsedSeconds;
                             if (!string.IsNullOrEmpty(ev.Message)) TrainLog.AppendLine(ev.Message);
+                            if (TrainLog.Length > 160000) TrainLog.Remove(0, TrainLog.Length - 128000);
                         }
                     });
                 }
@@ -277,7 +291,9 @@ namespace ACTU
             }
 
             double secPerTeacherPair = hasCuda ? 3.2 : 12.0;
-            est.TeacherSeconds = spec.TrainingMode == "scratch" && !spec.UseTeacherExamples ? 0 : (int)Math.Round(Math.Max(10, spec.DatasetSamples) * secPerTeacherPair) + 15;
+            int teacherBudget = spec.ActuNativeOnly ? TeacherCurriculum.GetQuestionBudget(spec) : Math.Max(10, spec.DatasetSamples);
+            double teacherTime = teacherBudget * secPerTeacherPair / (spec.ActuNativeOnly ? Math.Max(1, Math.Min(12, spec.TeacherParallelism)) : 1);
+            est.TeacherSeconds = spec.TrainingMode == "scratch" && !spec.UseTeacherExamples ? 0 : (int)Math.Min(1000000000L, teacherTime + 15);
 
             int rawSteps = Math.Max(1, (int)Math.Ceiling((spec.DatasetSamples * spec.TrainingEpochs) / 2.0));
             est.PlannedSteps = spec.TrainingMode == "scratch"
@@ -611,7 +627,7 @@ namespace ACTU
             string sysCompact = BuildCompactSystemPrompt(spec, hp).Replace("\"", "'").Replace("\r", " ").Replace("\n", " ");
             string curriculumKey = ser.Serialize(new object[] {
                 spec.Name, spec.Creator, sysCompact, spec.TeacherGgufFile, spec.DatasetSamples,
-                spec.WebTopics, spec.CustomUrls, spec.LocalKnowledgePath, spec.IncludeVerifiedResearch, spec.UseTeacherExamples, spec.ActuNativeOnly
+                spec.WebTopics, spec.CustomUrls, spec.LocalKnowledgePath, spec.IncludeVerifiedResearch, spec.UseTeacherExamples, spec.ActuNativeOnly, spec.NativeQuestionBudget
             });
             Dictionary<string, string> resume = null;
             if (File.Exists(resumePath))
@@ -765,17 +781,18 @@ namespace ACTU
                 //   1) 18 Fluent English + the_decrypter Identity Anchors FIRST
                 //   2) Teacher AI Distilled Q&A Pairs SECOND
                 //   3) Verified Scraped Knowledge Research Pairs THIRD
-                send("TEACHER_DISTILL", 32, 0, spec.DatasetSamples, 0, initialEst.TeacherSeconds + initialEst.TrainSeconds + initialEst.ConvertSeconds,
-                    "[2/4] Booting Teacher AI (" + spec.TeacherGgufFile + ") to teach & generate " + spec.DatasetSamples + " training examples...");
+                int requestedQuestions = spec.ActuNativeOnly ? TeacherCurriculum.GetQuestionBudget(spec) : spec.DatasetSamples;
+                send("TEACHER_DISTILL", 32, 0, requestedQuestions, 0, initialEst.TeacherSeconds + initialEst.TrainSeconds + initialEst.ConvertSeconds,
+                    "Starting teacher " + spec.TeacherGgufFile + " for " + requestedQuestions.ToString("N0") + " questions.");
 
                 List<Dictionary<string, string>> dataset = new List<Dictionary<string, string>>();
                 AddEnglishIdentityAnchors(dataset, spec, hp);
 
                 if (CancelTrainRequested) return false;
-                Action<string> teacherLog = delegate(string m) { send("TEACHER_DISTILL", 34, 0, spec.DatasetSamples, 0, initialEst.TotalSeconds, m); };
-                int slots = Math.Max(1, Math.Min(4, spec.TeacherParallelism));
+                Action<string> teacherLog = delegate(string m) { send("TEACHER_DISTILL", 34, 0, requestedQuestions, 0, initialEst.TotalSeconds, m); };
+                int slots = Math.Max(1, Math.Min(12, spec.TeacherParallelism));
                 bool teacherUp = spec.ActuNativeOnly
-                    ? LlamaEngine.StartModelParallel(teacherPath, "", 4096 * slots, 99, slots, teacherLog, true)
+                    ? LlamaEngine.StartModelParallel(teacherPath, "", 2048 * slots, 99, slots, teacherLog, true)
                     : LlamaEngine.StartModel(teacherPath, "", 4096, spec.GpuLayers, teacherLog);
 
                 if (!teacherUp)
@@ -791,12 +808,12 @@ namespace ACTU
                     if (spec.ActuNativeOnly)
                     {
                         string questionLog = Path.Combine(agentDir, "teacher_questions.jsonl");
-                        send("TEACHER_DISTILL", 34, 0, spec.DatasetSamples, 0, initialEst.TotalSeconds, "Teacher question log: " + questionLog);
+                        send("TEACHER_DISTILL", 34, 0, TeacherCurriculum.GetQuestionBudget(spec), 0, initialEst.TotalSeconds, "Teacher question log: " + questionLog);
                         dataset.AddRange(TeacherCurriculum.Ask(spec, corpusStr, questionLog, delegate { return CancelTrainRequested; },
                             delegate(int completed, int total, string message)
                             {
-                                send("TEACHER_DISTILL", 35 + completed * 20 / Math.Max(1, total), completed, total, 0, 0, message);
-                            }));
+                                send("TEACHER_DISTILL", 35 + (int)(completed * 20L / Math.Max(1, total)), completed, total, 0, 0, message);
+                            }, null, delegate { return FinishTeacherQuestionsRequested; }));
                     }
                     else
                     {
