@@ -1,8 +1,8 @@
-; ACTU (AI Creation Tool for the User) v5.8.0 -- Official Inno Setup Installer
+; ACTU (AI Creation Tool for the User) v5.8.1 -- Official Inno Setup Installer
 ; Upgrades the installed ACTU files in place.
 
 #define MyAppName "ACTU - AI Creation Tool for the User"
-#define MyAppVersion "5.8.0"
+#define MyAppVersion "5.8.1"
 #define MyAppPublisher "the-decrypter / ACTU"
 #define MyAppExeName "ACTU.exe"
 
@@ -51,6 +51,7 @@ Source: "..\trainer\infer_scratch.py"; DestDir: "{app}\trainer"; Flags: ignoreve
 Source: "..\trainer\bench_tensor.py"; DestDir: "{app}\trainer"; Flags: ignoreversion
 Source: "..\trainer\mach_scraper.py"; DestDir: "{app}\trainer"; Flags: ignoreversion
 Source: "..\trainer\fts_query.py"; DestDir: "{app}\trainer"; Flags: ignoreversion
+Source: "..\trainer\research_starter.jsonl"; DestDir: "{app}\trainer"; Flags: ignoreversion
 Source: "..\trainer\batch_verify.py"; DestDir: "{app}\trainer"; Flags: ignoreversion
 Source: "bootstrap_deps.ps1"; DestDir: "{app}"; Flags: ignoreversion
 
@@ -63,4 +64,4 @@ Name: "{userstartup}\ACTU"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{a
 [Run]
 Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\bootstrap_deps.ps1"" -AppDir ""{app}"" -PinTaskbar 1"; StatusMsg: "Verifying hardware and local AI engine (skipping already installed)..."; Flags: runhidden waituntilterminated; Tasks: autodeps and taskbarpin
 Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\bootstrap_deps.ps1"" -AppDir ""{app}"" -PinTaskbar 0"; StatusMsg: "Verifying hardware and local AI engine (skipping already installed)..."; Flags: runhidden waituntilterminated; Tasks: autodeps and not taskbarpin
-Filename: "{app}\{#MyAppExeName}"; Description: "Launch ACTU v5.8.0"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#MyAppExeName}"; Description: "Launch ACTU v5.8.1"; Flags: nowait postinstall skipifsilent

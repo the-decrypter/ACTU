@@ -422,7 +422,7 @@ def main():
     write_q = queue.Queue(maxsize=2000)
 
     t_start = time.time()
-    deadline = t_start + max(20, args.minutes * 60)
+    deadline = t_start + max(20, args.minutes * 60) if args.minutes > 0 else float("inf")
     cap_bytes = max(50, args.max_mb) * 1024 * 1024
     max_items = args.max_items if args.max_items > 0 else 10**12
 

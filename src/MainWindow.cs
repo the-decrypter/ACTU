@@ -1035,6 +1035,11 @@ namespace ACTU
         private void StartRealTraining()
         {
             if (ForgeEngine.TrainRunning) return;
+            if (ResearchEngine.CurrentPhase == "AI_VERIFYING")
+            {
+                MessageBox.Show("Wait for the scraper verifier to finish before starting training.");
+                return;
+            }
             ChildAiSpec sp = CollectTrainerSpec();
             tStartBtn.IsEnabled = false;
             WasTraining = true;
@@ -1083,6 +1088,13 @@ namespace ACTU
             rAutoAcceptChk.Unchecked += new RoutedEventHandler(delegate(object s, RoutedEventArgs e) { ResearchEngine.AutoAcceptKnowledge = false; });
             left.Children.Add(rFollowOutboundChk); left.Children.Add(rCommonCrawlChk); left.Children.Add(rBulkStreamsChk); left.Children.Add(rWorldModeChk); left.Children.Add(rEnglishOnlyChk); left.Children.Add(rUnlimitedChk); left.Children.Add(rAutoAcceptChk);
 
+            CheckBox continuous = new CheckBox { Content = "Run until stopped (respect storage cap)", IsChecked = true };
+            CheckBox scheduledVerify = new CheckBox { Content = "Run selected verifier every 5 hours", IsChecked = true };
+            CheckBox seedDataset = new CheckBox { Content = "Seed an empty corpus with starter examples", IsChecked = true };
+            left.Children.Add(continuous);
+            left.Children.Add(scheduledVerify);
+            left.Children.Add(seedDataset);
+
             rTeacher = new ComboBox();
             for (int i = 0; i < LlamaEngine.Catalog.Length; i++)
                 rTeacher.Items.Add(LlamaEngine.Catalog[i].TierName + " -- " + LlamaEngine.Catalog[i].DisplayName);
@@ -1106,8 +1118,19 @@ namespace ACTU
             left.Children.Add(WpfTheme.SliderRow("Target Download Bandwidth (300 Mbps Down / 30 Up Profile)", 50, 1000, 300, 25, " Mbps", out rBandwidthSlider, out dbw, delegate() { ResearchEngine.MaxDownloadMbps = (int)Math.Round(rBandwidthSlider.Value); }));
             left.Children.Add(WpfTheme.SliderRow("Parallel Hyper-Workers (Up to 48 Threads!)", 4, 48, 32, 2, " threads", out rWorkersSlider, out dw, delegate() { ResearchEngine.ParallelWorkers = (int)Math.Round(rWorkersSlider.Value); }));
             left.Children.Add(WpfTheme.SliderRow("Scrape Time Limit (Minutes -- Runs Full Duration)", 1, 360, 15, 1, " min", out rMinutes, out dm, null));
-            left.Children.Add(WpfTheme.SliderRow("Max Storage Cap (Up to 20,000 MB / 20 GB)", 100, 20000, 2000, 100, " MB", out rCapMb, out dc, delegate() { ResearchEngine.MaxStorageCapMb = (int)Math.Round(rCapMb.Value); }));
+            left.Children.Add(WpfTheme.SliderRow("Storage Cap (MiB)", 100, 102400, 102400, 100, " MB", out rCapMb, out dc, delegate() { ResearchEngine.MaxStorageCapMb = (int)Math.Round(rCapMb.Value); }));
             left.Children.Add(WpfTheme.SliderRow("Min Accuracy Score (Below = Deep-Dive / Filter)", 50, 95, 75, 5, "%", out rAccSlider, out da, delegate() { ResearchEngine.MinAccuracyThreshold = (int)Math.Round(rAccSlider.Value); }));
+
+            RoutedEventHandler updateContinuousSettings = delegate
+            {
+                bool active = continuous.IsChecked == true;
+                rMinutes.IsEnabled = !active;
+                rModeCombo.IsEnabled = !active;
+                scheduledVerify.IsEnabled = active;
+            };
+            continuous.Checked += updateContinuousSettings;
+            continuous.Unchecked += updateContinuousSettings;
+            updateContinuousSettings(continuous, new RoutedEventArgs());
 
             left.Children.Add(WpfTheme.SectionHeader("14 Free English Knowledge Sources", null));
             rWiki      = new CheckBox { Content = "Wikipedia Batch Search (15 Full Articles/Call)", IsChecked = true, Margin = new Thickness(0, 0, 0, 4) };
@@ -1139,7 +1162,7 @@ namespace ACTU
                 ResearchEngine.StartTimedScrape(
                     rDomain.Text, rSeedUrls.Text, (rFollowOutboundChk.IsChecked == true), (rCommonCrawlChk.IsChecked == true), (int)Math.Round(rBandwidthSlider.Value),
                     (rUnlimitedChk.IsChecked == true), (int)Math.Round(rMaxItemsSlider.Value),
-                    (int)Math.Round(rMinutes.Value), (int)Math.Round(rCapMb.Value),
+                    (int)Math.Round(rMinutes.Value), continuous.IsChecked == true, scheduledVerify.IsChecked == true, seedDataset.IsChecked == true, (int)Math.Round(rCapMb.Value),
                     (int)Math.Round(rWorkersSlider.Value), modeKey, (rAutoAcceptChk.IsChecked == true),
                     (rWorldModeChk.IsChecked == true), (rEnglishOnlyChk.IsChecked == true), (rBulkStreamsChk.IsChecked == true),
                     rWeb.IsChecked == true, rWiki.IsChecked == true, rWikiRand.IsChecked == true, rSimpleWiki.IsChecked == true,
@@ -1156,7 +1179,13 @@ namespace ACTU
             rStopBtn = WpfTheme.Btn("Stop", "BanBtn"); rStopBtn.IsEnabled = false;
             rStopBtn.Click += new RoutedEventHandler(delegate(object s, RoutedEventArgs e) { ResearchEngine.Stop(); RefreshResearchFeedUi(true); });
             Button rClearBtn = WpfTheme.Btn("Clear", null);
-            rClearBtn.Click += new RoutedEventHandler(delegate(object s, RoutedEventArgs e) { if (MessageBox.Show("Clear all scraped files inside knowledge\\?", "ACTU", MessageBoxButton.YesNo) == MessageBoxResult.Yes) { ResearchEngine.ClearAll(); RefreshResearchFeedUi(true); } });
+            rClearBtn.Click += delegate
+            {
+                if (ResearchEngine.IsRunning) { MessageBox.Show("Stop scraping and wait for it to finish first."); return; }
+                if (MessageBox.Show("Delete the scraper corpus, queue, and index?", "ACTU", MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
+                try { ResearchEngine.ClearAll(); RefreshResearchFeedUi(true); }
+                catch (Exception ex) { MessageBox.Show(ex.Message, "Could not reset scraper"); }
+            };
             left.Children.Add(WpfTheme.ThreeCol(rPauseBtn, rStopBtn, rClearBtn, 6));
             rVerifyNowBtn = WpfTheme.Btn("Verify Pending With AI", "WarnBtn"); rVerifyNowBtn.Margin = new Thickness(0, 6, 0, 0);
             rVerifyNowBtn.Click += new RoutedEventHandler(delegate(object s, RoutedEventArgs e)

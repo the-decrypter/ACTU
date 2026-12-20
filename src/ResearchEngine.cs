@@ -56,6 +56,7 @@ namespace ACTU
         public static string ScrapedDocsDir { get { return Path.Combine(ToolsAndMemory.KnowledgeDir, "Scraped"); } }
         public static string VerifiedDatasetPath { get { return Path.Combine(ToolsAndMemory.KnowledgeDir, "verified_dataset.jsonl"); } }
         public static string PendingVerifyPath { get { return Path.Combine(ToolsAndMemory.KnowledgeDir, "pending_verify.jsonl"); } }
+        private static string VerificationBatchPath { get { return Path.Combine(ResearchDir, "pending_verify.inflight.jsonl"); } }
         public static string FeedCachePath { get { return Path.Combine(ToolsAndMemory.KnowledgeDir, "live_feed.json"); } }
 
         private static readonly object SyncLock = new object();
@@ -524,18 +525,20 @@ namespace ACTU
 
         public static void ClearAll()
         {
-            Stop();
+            if (IsRunning) throw new InvalidOperationException("Stop the scraper and wait for it to finish before clearing data.");
             lock (SyncLock)
             {
                 LiveFeed.Clear(); QueryQueue.Clear(); SeenKeys.Clear(); SeenQueries.Clear();
                 StatHarvested = 0; StatVerified = 0; StatDeepDives = 0; StatRejected = 0; StatPending = 0;
             }
             lock (DiskWriteLock) { ShardBuffer.Length = 0; JsonlBuffer.Length = 0; ShardItemCount = 0; CurrentShardIndex = 1; }
-            try { if (Directory.Exists(ScrapedDocsDir)) Directory.Delete(ScrapedDocsDir, true); Directory.CreateDirectory(ScrapedDocsDir); } catch { }
-            try { if (File.Exists(VerifiedDatasetPath)) File.Delete(VerifiedDatasetPath); } catch { }
-            try { if (File.Exists(PendingVerifyPath)) File.Delete(PendingVerifyPath); } catch { }
+            if (Directory.Exists(ScrapedDocsDir)) Directory.Delete(ScrapedDocsDir, true);
+            Directory.CreateDirectory(ScrapedDocsDir);
+            foreach (string path in new[] { VerifiedDatasetPath, PendingVerifyPath, VerificationBatchPath, FeedCachePath,
+                Path.Combine(ResearchDir, "knowledge_fts.db"), Path.Combine(ResearchDir, "knowledge_fts.db-wal"),
+                Path.Combine(ResearchDir, "knowledge_fts.db-shm"), Path.Combine(ResearchDir, "knowledge_fts.db-journal") })
+                File.Delete(path);
             RefreshStorageMetricsFull();
-            SaveFeedToDiskThrottled(true);
             CurrentPhase = "IDLE";
             CurrentActivity = "Knowledge folder cleared.";
         }
@@ -588,7 +591,10 @@ namespace ACTU
                         for (int i = 0; i < LiveFeed.Count; i++)
                             if (LiveFeed[i].Status == "HARVESTED" || LiveFeed[i].Status == "VERIFYING") pending.Add(LiveFeed[i]);
                     }
-                    if (pending.Count == 0 && !File.Exists(PendingVerifyPath)) { CurrentPhase = "DONE"; CurrentActivity = "No pending items left to verify."; return; }
+                    if (pending.Count == 0 && !File.Exists(PendingVerifyPath) && !File.Exists(VerificationBatchPath)) { CurrentPhase = "DONE"; CurrentActivity = "No pending items left to verify."; return; }
+                    if (File.Exists(VerificationBatchPath))
+                        RunPostScrapeAiVerification(null, ActiveDomain, teacherFile, teacherUrl, useWiki, useSO, useWeb, gpuLayers, VerificationBatchPath);
+                    if (StopRequested) return;
                     RunPostScrapeAiVerification(pending, ActiveDomain, teacherFile, teacherUrl, useWiki, useSO, useWeb, gpuLayers);
                 }
                 catch (Exception ex) { CurrentActivity = "[ERROR] Verification stopped: " + ex.Message; }
@@ -606,6 +612,7 @@ namespace ACTU
             bool unlimitedItems,
             int maxItems,
             int durationMinutes,
+            bool continuous, bool scheduledVerify, bool seedDataset,
             int maxStorageMb,
             int workers,
             string mode,
@@ -626,6 +633,7 @@ namespace ACTU
             IsPaused = false;
             StopRequested = false;
             CurrentPhase = "SCRAPING";
+            RefreshStorageMetricsFull();
 
             string domClean = (broadDomain ?? "").Trim();
             string domLow = domClean.ToLowerInvariant();
@@ -642,10 +650,10 @@ namespace ACTU
 
             UnlimitedUntilTimeLimit = unlimitedItems;
             MaxItemsToScrape = unlimitedItems ? 0 : Math.Max(5, maxItems);
-            ScrapeMinutesBudget = Math.Max(1, durationMinutes);
+            ScrapeMinutesBudget = continuous ? 0 : Math.Max(1, durationMinutes);
             MaxStorageCapMb = Math.Max(50, maxStorageMb);
             ParallelWorkers = Math.Max(4, Math.Min(48, workers));
-            ScrapeMode = string.IsNullOrEmpty(mode) ? "turbo_auto" : mode;
+            ScrapeMode = continuous ? "scrape_then_verify" : string.IsNullOrEmpty(mode) ? "turbo_auto" : mode;
             AutoAcceptKnowledge = autoAccept;
             EnforceEnglishOnly = englishOnly;
             UseBulkHighSpeedStreams = useBulkStreams;
@@ -678,11 +686,12 @@ namespace ACTU
             {
                 try
                 {
+                    if (seedDataset) AddStarterDataset();
                     RunHyperPipeline(ActiveDomain, UnlimitedUntilTimeLimit ? int.MaxValue : MaxItemsToScrape,
                         ScrapeMinutesBudget * 60, (long)MaxStorageCapMb * 1024L * 1024L,
                         useBulkStreams, useWeb, useWiki, useWikiRand, useSimpleWiki, useSO, useGH, useArxiv, useHN,
                         useReddit, useDevTo, useWikibooks, useCrossref, useBooks, useWikt,
-                        teacherFile, teacherUrl, gpuLayers);
+                        teacherFile, teacherUrl, gpuLayers, continuous, scheduledVerify);
                 }
                 catch (Exception ex) { CurrentActivity = "[ERROR] Scrape stopped: " + ex.Message; }
                 finally
@@ -696,6 +705,13 @@ namespace ACTU
             coordinator.Start();
         }
 
+        private static void AddStarterDataset()
+        {
+            if (File.Exists(VerifiedDatasetPath) || File.Exists(PendingVerifyPath) || File.Exists(VerificationBatchPath)) return;
+            string starter = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "trainer", "research_starter.jsonl");
+            if (File.Exists(starter)) File.Copy(starter, VerifiedDatasetPath);
+        }
+
         private static void RunHyperPipeline(
             string domain, int itemLimit, int budgetSec, long capBytes,
             bool useBulkStreams,
@@ -703,7 +719,7 @@ namespace ACTU
             bool useSO, bool useGH, bool useArxiv, bool useHN,
             bool useReddit, bool useDevTo, bool useWikibooks, bool useCrossref,
             bool useBooks, bool useWikt,
-            string teacherFile, string teacherUrl, int gpuLayers)
+            string teacherFile, string teacherUrl, int gpuLayers, bool continuous, bool scheduledVerify)
         {
             Stopwatch sw = Stopwatch.StartNew();
             bool liveVerify = (ScrapeMode == "live_verify");
@@ -734,6 +750,9 @@ namespace ACTU
             int phase1Done = 0;
 
             int wave = 1;
+            Thread verifier = null;
+            TimeSpan nextVerification = TimeSpan.FromHours(5);
+            DateTime nextDiskCheck = DateTime.MinValue;
             Thread clockThread = new Thread(new ThreadStart(delegate()
             {
                 while (!StopRequested && Interlocked.CompareExchange(ref phase1Done, 0, 0) == 0)
@@ -750,7 +769,39 @@ namespace ACTU
                         KbPerSecond = ((Interlocked.Read(ref _sessionBytes) + Interlocked.Read(ref _machBytes)) / 1024.0) / secs + (_machMbs * 1024.0);
                         LiveMbps = Math.Max(_machMbps, (KbPerSecond * 8.0) / 1000.0);
 
-                        if (ElapsedSeconds >= budgetSec || TotalScrapedBytes >= capBytes || _sessionScraped >= itemLimit)
+                        if (DateTime.UtcNow >= nextDiskCheck)
+                        {
+                            RefreshStorageMetricsFull();
+                            nextDiskCheck = DateTime.UtcNow.AddSeconds(10);
+                        }
+                        if (continuous && scheduledVerify && postVerify && sw.Elapsed >= nextVerification
+                            && !ForgeEngine.TrainRunning && (verifier == null || !verifier.IsAlive))
+                        {
+                            nextVerification = sw.Elapsed + TimeSpan.FromMinutes(1);
+                            string batch = VerificationBatchPath;
+                            if (!File.Exists(batch))
+                            {
+                                lock (PendingFileLock)
+                                {
+                                    try { if (File.Exists(PendingVerifyPath)) File.Move(PendingVerifyPath, batch); }
+                                    catch (IOException) { }
+                                }
+                            }
+                            if (File.Exists(batch))
+                            {
+                                nextVerification = sw.Elapsed + TimeSpan.FromHours(5);
+                                verifier = new Thread(new ThreadStart(delegate
+                                {
+                                    try { RunPostScrapeAiVerification(null, domain, teacherFile, teacherUrl, useWiki, useSO, useWeb, gpuLayers, batch); }
+                                    catch (Exception ex) { CurrentActivity = "Verifier paused: " + ex.Message; }
+                                    finally { if (!StopRequested) CurrentPhase = "SCRAPING"; }
+                                }));
+                                verifier.IsBackground = true;
+                                verifier.Start();
+                            }
+                        }
+
+                        if ((budgetSec > 0 && ElapsedSeconds >= budgetSec) || DriveFreeGb < 2 || TotalScrapedBytes >= capBytes || _sessionScraped >= itemLimit)
                         {
                             Interlocked.Exchange(ref phase1Done, 1);
                             break;
@@ -861,8 +912,8 @@ namespace ACTU
                             }
                         }
 
-                        CurrentActivity = "[HYPER-STREAM] " + _sessionScraped + " docs | " + Math.Round(DocsPerSecond, 1) + " docs/sec (" +
-                                          Math.Round(KbPerSecond / 1024.0, 2) + " MB/s) | " + Theme.FormatSeconds(RemainingSeconds) + " left";
+                        if (CurrentPhase != "AI_VERIFYING") CurrentActivity = "[HYPER-STREAM] " + _sessionScraped + " docs | " + Math.Round(DocsPerSecond, 1) + " docs/sec (" +
+                                          Math.Round(KbPerSecond / 1024.0, 2) + " MB/s) | " + (continuous ? "until stopped" : Theme.FormatSeconds(RemainingSeconds) + " left");
                     }
                 }));
                 workers[w].IsBackground = true;
@@ -872,10 +923,12 @@ namespace ACTU
             for (int w = 0; w < workerCount; w++) workers[w].Join();
             Interlocked.Exchange(ref phase1Done, 1);
             try { if (ActiveMachProc != null && !ActiveMachProc.HasExited) ActiveMachProc.Kill(); } catch { }
-            if (machThread != null) machThread.Join(3000);
+            if (machThread != null) machThread.Join();
+            clockThread.Join();
+            if (verifier != null) verifier.Join();
             SaveFeedToDiskThrottled(true);
 
-            if (postVerify && !StopRequested && (File.Exists(PendingVerifyPath) || sessionBatch.Count > 0))
+            if (!continuous && postVerify && !StopRequested && (File.Exists(PendingVerifyPath) || sessionBatch.Count > 0))
             {
                 RunPostScrapeAiVerification(sessionBatch, domain, teacherFile, teacherUrl, useWiki, useSO, useWeb, gpuLayers);
             }
@@ -1000,9 +1053,9 @@ namespace ACTU
                                 if (LiveFeed.Count > 600) LiveFeed.RemoveAt(0);
                             }
                         }
-                        CurrentActivity = "[300M FIREHOSE] " + (docs + _sessionScraped) + " docs | " + Math.Round(DocsPerSecond, 0) + " docs/sec | " + Math.Round(_machMbps, 1) + " Mbps (" + Math.Round(mbs, 1) + " MB/s) | " + Theme.FormatSeconds(RemainingSeconds) + " left";
+                        CurrentActivity = "[300M FIREHOSE] " + (docs + _sessionScraped) + " docs | " + Math.Round(DocsPerSecond, 0) + " docs/sec | " + Math.Round(_machMbps, 1) + " Mbps (" + Math.Round(mbs, 1) + " MB/s) | " + (minutes == 0 ? "until stopped" : Theme.FormatSeconds(RemainingSeconds) + " left");
                     }
-                }, delegate(Process p) { ActiveMachProc = p; });
+                }, delegate(Process p) { ActiveMachProc = p; if (StopRequested) p.Kill(); });
                 ActiveMachProc = null;
             }
             catch { }
@@ -1267,14 +1320,15 @@ namespace ACTU
         private static void RunPostScrapeAiVerification(
             List<ResearchFactItem> itemsToCheck, string domain,
             string teacherFile, string teacherUrl,
-            bool useWiki, bool useSO, bool useWeb, int gpuLayers)
+            bool useWiki, bool useSO, bool useWeb, int gpuLayers, string batchPath = null)
         {
             CurrentPhase = "AI_VERIFYING";
+            string pendingPath = batchPath ?? PendingVerifyPath;
             _verifyEtaSec = 0;
             _verifyDps = 0;
 
             // Ensure any in-memory pending items are also in pending_verify.jsonl if file does not exist yet
-            if (!File.Exists(PendingVerifyPath) && itemsToCheck != null && itemsToCheck.Count > 0)
+            if (!File.Exists(pendingPath) && itemsToCheck != null && itemsToCheck.Count > 0)
             {
                 for (int i = 0; i < itemsToCheck.Count; i++) AppendPendingVerifyItem(itemsToCheck[i]);
             }
@@ -1283,19 +1337,19 @@ namespace ACTU
             string pyExe = FindAnyPythonExe();
 
             // FAST PATH: 6-Slot Parallel Continuous-Batching Local AI Truth Verifier (24 docs per GPU pass!)
-            if (File.Exists(PendingVerifyPath) && File.Exists(verifyScript) && !string.IsNullOrEmpty(pyExe))
+            if (File.Exists(pendingPath) && File.Exists(verifyScript) && !string.IsNullOrEmpty(pyExe))
             {
                 int slots = 8;
                 bool teacherReady = BootTeacherModelParallel(teacherFile, teacherUrl, gpuLayers, slots);
-                if (teacherReady)
+                if (teacherReady && !StopRequested)
                 {
                     string vArgs =
                         "\"" + verifyScript + "\" " +
                         "--knowledge-dir \"" + ResearchDir + "\" " +
-                        "--pending-file \"" + PendingVerifyPath + "\" " +
+                        "--pending-file \"" + pendingPath + "\" " +
                         "--port " + LlamaEngine.ServerPort + " " +
                         "--slots " + slots + " --batch-size 45 " +
-                        "--min-score " + MinAccuracyThreshold + " " +
+                        "--min-score " + Math.Max(batchPath == null ? 0 : 75, MinAccuracyThreshold) + " " +
                         "--domain \"" + domain.Replace("\"", " ") + "\" " +
                         "--auto-accept " + (AutoAcceptKnowledge ? "1" : "0");
 
@@ -1350,7 +1404,7 @@ namespace ACTU
                             if (dVer > 0) Interlocked.Add(ref StatVerified, dVer);
                             if (dRej > 0) Interlocked.Add(ref StatRejected, dRej);
                             if (dDd > 0) Interlocked.Add(ref StatDeepDives, dDd);
-                            if (dDone > 0) { int np = Math.Max(0, StatPending - dDone); Interlocked.Exchange(ref StatPending, np); }
+                            if (dDone > 0) Interlocked.Add(ref StatPending, -Math.Min(StatPending, dDone));
                             if (dBytes > 0) Interlocked.Add(ref _totalScrapedBytes, dBytes);
 
                             if (!string.IsNullOrEmpty(title))
@@ -1372,12 +1426,12 @@ namespace ACTU
                         {
                             CurrentActivity = "[PHASE 2 COMPLETE] Local AI verified " + prevVer + " TRUE (saved to knowledge\\ + FTS5) & rejected " + prevRej + " FALSE/spam!";
                         }
-                    }, delegate(Process p) { ActiveVerifyProc = p; });
+                    }, delegate(Process p) { ActiveVerifyProc = p; if (StopRequested) p.Kill(); });
                     ActiveVerifyProc = null;
 
-                    Interlocked.Exchange(ref StatPending, 0);
+                    if (batchPath == null && !File.Exists(pendingPath)) Interlocked.Exchange(ref StatPending, 0);
                     SaveFeedToDiskThrottled(true);
-                    CurrentPhase = "DONE";
+                    if (batchPath == null) CurrentPhase = "DONE";
                     return;
                 }
             }
@@ -1956,7 +2010,7 @@ namespace ACTU
                     "FINAL verdict:\nSCORE: <0-100>\nVERDICT: <VERIFIED or REJECTED>\nREASON: <1 sentence>\nQA_Q: <refined English question>\nQA_A: <verified fluent English answer>";
 
                 ParseVerificationReply(item, RunTeacherSingle(ddPrompt, 420));
-                if (item.Status == "UNCERTAIN") item.Status = item.AccuracyScore >= (MinAccuracyThreshold - 5) ? "VERIFIED" : "REJECTED";
+                if (item.Status == "UNCERTAIN") item.Status = item.AccuracyScore >= MinAccuracyThreshold ? "VERIFIED" : "REJECTED";
             }
         }
 
