@@ -65,7 +65,7 @@ if ($existingServer) {
             $ln = ($a.name + "").ToLowerInvariant()
             if (-not ($ln.EndsWith(".zip") -and $ln.Contains("win") -and $ln.Contains("x64"))) { continue }
             if ($backend -eq "cuda") {
-                if ($ln.Contains("cudart") -and $ln.Contains("12.4")) { $cudartAsset = $a }
+                if ($ln.Contains("cudart") -and ($ln -match "cuda-1[23]\.\d+")) { $cudartAsset = $a }
                 if (($ln -match "bin-win-cuda-1[23]\.\d+") -and -not $ln.Contains("cudart")) { $mainAsset = $a }
             } elseif ($backend -eq "vulkan") {
                 if ($ln.Contains("bin-win-vulkan")) { $mainAsset = $a }

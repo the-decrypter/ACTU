@@ -425,6 +425,77 @@ namespace ACTU
       </Trigger>
     </Style.Triggers>
   </Style>
+
+  <!-- Matte ListBoxItem (No ugly Windows blue highlight) -->
+  <Style TargetType=""{x:Type ListBoxItem}"">
+    <Setter Property=""Background"" Value=""Transparent""/>
+    <Setter Property=""Foreground"" Value=""{DynamicResource MutedBrush}""/>
+    <Setter Property=""Padding"" Value=""10,7""/>
+    <Setter Property=""Cursor"" Value=""Hand""/>
+    <Setter Property=""Template"">
+      <Setter.Value>
+        <ControlTemplate TargetType=""{x:Type ListBoxItem}"">
+          <Border x:Name=""lbd"" Background=""{TemplateBinding Background}"" BorderBrush=""{DynamicResource LineBrush}"" BorderThickness=""2,0,0,1"" Padding=""{TemplateBinding Padding}"">
+            <ContentPresenter/>
+          </Border>
+          <ControlTemplate.Triggers>
+            <Trigger Property=""IsMouseOver"" Value=""True"">
+              <Setter TargetName=""lbd"" Property=""Background"" Value=""{DynamicResource ElevBrush}""/>
+              <Setter Property=""Foreground"" Value=""{DynamicResource InkBrush}""/>
+            </Trigger>
+            <Trigger Property=""IsSelected"" Value=""True"">
+              <Setter TargetName=""lbd"" Property=""Background"" Value=""{DynamicResource SignalSoftBrush}""/>
+              <Setter TargetName=""lbd"" Property=""BorderBrush"" Value=""{DynamicResource SignalBrush}""/>
+              <Setter Property=""Foreground"" Value=""{DynamicResource InkBrush}""/>
+              <Setter Property=""FontWeight"" Value=""SemiBold""/>
+            </Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
+
+  <!-- Crisp Matte Expander (Visible Arrow in Dark & Paper Mode) -->
+  <Style TargetType=""{x:Type Expander}"">
+    <Setter Property=""Foreground"" Value=""{DynamicResource InkBrush}""/>
+    <Setter Property=""Background"" Value=""{DynamicResource SurfaceBrush}""/>
+    <Setter Property=""BorderBrush"" Value=""{DynamicResource LineBrush}""/>
+    <Setter Property=""BorderThickness"" Value=""1""/>
+    <Setter Property=""Template"">
+      <Setter.Value>
+        <ControlTemplate TargetType=""{x:Type Expander}"">
+          <Border Background=""{TemplateBinding Background}"" BorderBrush=""{TemplateBinding BorderBrush}"" BorderThickness=""{TemplateBinding BorderThickness}"" CornerRadius=""2"">
+            <DockPanel>
+              <ToggleButton x:Name=""HeaderSite"" DockPanel.Dock=""Top"" IsChecked=""{Binding IsExpanded, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}"" Cursor=""Hand"">
+                <ToggleButton.Template>
+                  <ControlTemplate TargetType=""{x:Type ToggleButton}"">
+                    <Border Background=""{DynamicResource ElevBrush}"" Padding=""10,7"">
+                      <DockPanel>
+                        <TextBlock x:Name=""arrow"" DockPanel.Dock=""Right"" Text=""[+]"" FontFamily=""Consolas"" FontSize=""11"" Foreground=""{DynamicResource SignalBrush}"" VerticalAlignment=""Center""/>
+                        <ContentPresenter ContentSource=""Content"" VerticalAlignment=""Center""/>
+                      </DockPanel>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                      <Trigger Property=""IsChecked"" Value=""True"">
+                        <Setter TargetName=""arrow"" Property=""Text"" Value=""[-]""/>
+                      </Trigger>
+                    </ControlTemplate.Triggers>
+                  </ControlTemplate>
+                </ToggleButton.Template>
+                <ContentPresenter ContentSource=""Header""/>
+              </ToggleButton>
+              <ContentPresenter x:Name=""ExpandSite"" Visibility=""Collapsed"" Margin=""10,6,10,10""/>
+            </DockPanel>
+          </Border>
+          <ControlTemplate.Triggers>
+            <Trigger Property=""IsExpanded"" Value=""True"">
+              <Setter TargetName=""ExpandSite"" Property=""Visibility"" Value=""Visible""/>
+            </Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
 </ResourceDictionary>";
 
         public static void LoadInto(Application app)
@@ -627,7 +698,7 @@ namespace ACTU
 
             TextBlock lbl = new TextBlock { Text = label, FontSize = 11.5, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 2, 0, 2) };
             lbl.SetResourceReference(TextBlock.ForegroundProperty, "MutedBrush");
-            TextBlock vLbl = new TextBlock { Text = ((int)val).ToString() + suffix, FontFamily = FontMono, FontSize = 11.5, FontWeight = FontWeights.Bold, Margin = new Thickness(8, 2, 0, 2) };
+            TextBlock vLbl = new TextBlock { Text = (tick < 1.0 ? val.ToString("F2") : ((int)Math.Round(val)).ToString()) + suffix, FontFamily = FontMono, FontSize = 11.5, FontWeight = FontWeights.Bold, Margin = new Thickness(8, 2, 0, 2) };
             vLbl.SetResourceReference(TextBlock.ForegroundProperty, "InkBrush");
 
             Slider sl = new Slider { Minimum = min, Maximum = max, Value = val, TickFrequency = tick, IsSnapToTickEnabled = true };

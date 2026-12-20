@@ -182,7 +182,7 @@ namespace ACTU
             delRowB.Click += new RoutedEventHandler(delegate(object s, RoutedEventArgs e)
             {
                 DatasetRow r = dsGrid.SelectedItem as DatasetRow;
-                if (r != null) { DsRows.Remove(r); SaveDatasetGrid(); }
+                if (r != null) { DsRows.Remove(r); SaveDatasetGrid(); if (!string.IsNullOrEmpty(dsSearchBox.Text.Trim())) { string tmp = dsSearchBox.Text; dsSearchBox.Text = ""; dsSearchBox.Text = tmp; } }
             });
             DockPanel.SetDock(delRowB, Dock.Bottom);
             root.Children.Add(delRowB);

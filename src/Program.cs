@@ -21,7 +21,14 @@ namespace ACTU
                 return;
             }
 
-            try { ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072 | SecurityProtocolType.Tls; }
+            try
+            {
+                ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072 | SecurityProtocolType.Tls;
+                ServicePointManager.DefaultConnectionLimit = 128;
+                ServicePointManager.Expect100Continue = false;
+                ServicePointManager.UseNagleAlgorithm = false;
+                ThreadPool.SetMinThreads(48, 48);
+            }
             catch { }
 
             LlamaEngine.InitDirs();
