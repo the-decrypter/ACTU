@@ -1,17 +1,17 @@
 @echo off
 setlocal EnableDelayedExpansion
-title ACTU v5.3.0 - Build Native WPF App and Auto-Upgrading Inno Setup Installer
+title ACTU v5.4.0 - Build Native WPF App and Auto-Upgrading Inno Setup Installer
 cd /d "%~dp0"
 
 if not exist "%~dp0src\Program.cs" (
-    echo [ERROR] Please extract ACTU-v5.3.0-Turbo-Kit.zip first!
+    echo [ERROR] Please extract ACTU-v5.4.0-Turbo-Kit.zip first!
     pause
     exit /b 1
 )
 
 powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "Get-ChildItem -Path '%~dp0' -Recurse | Unblock-File -ErrorAction SilentlyContinue"
 
-echo [1/3] Compiling 100%% Native DirectX WPF ACTU.exe v5.3.0 (14 Modules, Zero HTML)...
+echo [1/3] Compiling 100%% Native DirectX WPF ACTU.exe v5.4.0 (14 Modules, Zero HTML)...
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0installer\compile_actu.ps1"
 if !errorlevel! neq 0 (
     echo [ERROR] Compilation failed! See compiler messages above.

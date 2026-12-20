@@ -1,8 +1,8 @@
-; ACTU (AI Creation Tool for the User) v5.3.0 -- Official Inno Setup Installer
+; ACTU (AI Creation Tool for the User) v5.4.0 -- Official Inno Setup Installer
 ; Automatically uninstalls ALL older ACTU & AI Forge Studio versions cleanly before installing!
 
 #define MyAppName "ACTU - AI Creation Tool for the User"
-#define MyAppVersion "5.3.0"
+#define MyAppVersion "5.4.0"
 #define MyAppPublisher "the-decrypter / ACTU"
 #define MyAppExeName "ACTU.exe"
 
@@ -68,7 +68,7 @@ Name: "{userstartup}\ACTU"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{a
 [Run]
 Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\bootstrap_deps.ps1"" -AppDir ""{app}"" -PinTaskbar 1"; StatusMsg: "Verifying hardware and local AI engine (skipping already installed)..."; Flags: runhidden waituntilterminated; Tasks: autodeps and taskbarpin
 Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\bootstrap_deps.ps1"" -AppDir ""{app}"" -PinTaskbar 0"; StatusMsg: "Verifying hardware and local AI engine (skipping already installed)..."; Flags: runhidden waituntilterminated; Tasks: autodeps and not taskbarpin
-Filename: "{app}\{#MyAppExeName}"; Description: "Launch ACTU v5.3.0"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#MyAppExeName}"; Description: "Launch ACTU v5.4.0"; Flags: nowait postinstall skipifsilent
 
 [Code]
 procedure KillRunningLegacyProcesses();

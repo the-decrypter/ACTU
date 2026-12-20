@@ -1256,7 +1256,7 @@ namespace ACTU
                 }
                 if (File.Exists(tPath))
                 {
-                    int ctx = parallelSlots > 1 ? 24576 : 4096;
+                    int ctx = parallelSlots > 1 ? 32768 : 4096;
                     return LlamaEngine.StartModelParallel(tPath, "", ctx, gpuLayers, parallelSlots, delegate(string m) { CurrentActivity = m; });
                 }
             }
@@ -1294,7 +1294,7 @@ namespace ACTU
                         "--knowledge-dir \"" + ResearchDir + "\" " +
                         "--pending-file \"" + PendingVerifyPath + "\" " +
                         "--port " + LlamaEngine.ServerPort + " " +
-                        "--slots " + slots + " " +
+                        "--slots " + slots + " --batch-size 45 " +
                         "--min-score " + MinAccuracyThreshold + " " +
                         "--domain \"" + domain.Replace("\"", " ") + "\" " +
                         "--auto-accept " + (AutoAcceptKnowledge ? "1" : "0");

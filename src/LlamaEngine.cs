@@ -269,37 +269,54 @@ namespace ACTU
             }
 
             StopServer();
-            StringBuilder args = new StringBuilder();
             int physThreads = Math.Max(2, Environment.ProcessorCount / 2);
-            args.Append("-m \"").Append(ggufPath).Append("\" --host 127.0.0.1 --port ").Append(ServerPort)
-                .Append(" -c ").Append(Math.Max(1024, ctxLen))
-                .Append(" -ngl ").Append(gpuLayers)
-                .Append(" -t ").Append(physThreads)
-                .Append(" -fa on --cont-batching -np ").Append(slots).Append(" ");
-            if (ctxLen >= 8192) args.Append("-ctk q8_0 -ctv q8_0 ");
-            if (!string.IsNullOrEmpty(loraPath) && File.Exists(loraPath)) args.Append("--lora \"").Append(loraPath).Append("\" ");
-            if (log != null) log("[ENGINE] Loading GGUF into VRAM: " + Path.GetFileName(ggufPath));
+            string baseArgs = "-m \"" + ggufPath + "\" --host 127.0.0.1 --port " + ServerPort +
+                              " -c " + Math.Max(2048, ctxLen) +
+                              " -ngl " + gpuLayers +
+                              " -t " + physThreads +
+                              " -fa on -ctk q8_0 -ctv q8_0 --cont-batching -np " + slots +
+                              " -b 2048 -ub 512 ";
+            if (!string.IsNullOrEmpty(loraPath) && File.Exists(loraPath)) baseArgs += "--lora \"" + loraPath + "\" ";
 
-            ProcessStartInfo psi = new ProcessStartInfo { FileName = exe, Arguments = args.ToString(), WorkingDirectory = Path.GetDirectoryName(exe), UseShellExecute = false, CreateNoWindow = true };
-            ServerProc = Process.Start(psi);
-
-            for (int i = 0; i < 90; i++)
+            // Try 2026 turbo flags (--kv-unified --cache-reuse 256) first, with automatic fallback for older llama-server binaries!
+            string[] flagAttempts = new string[]
             {
-                Thread.Sleep(500);
-                if (ServerProc.HasExited) { if (log != null) log("[ERROR] llama-server exited early (code " + ServerProc.ExitCode + ")."); return false; }
-                try
+                baseArgs + "--kv-unified --cache-reuse 256 ",
+                baseArgs
+            };
+
+            for (int attempt = 0; attempt < flagAttempts.Length; attempt++)
+            {
+                if (log != null) log("[ENGINE] Loading GGUF into VRAM: " + Path.GetFileName(ggufPath) + (attempt == 0 ? " (KV-Unified + Prefix-Cache + Flash-Attn)" : " (Compat Mode)"));
+                ProcessStartInfo psi = new ProcessStartInfo { FileName = exe, Arguments = flagAttempts[attempt], WorkingDirectory = Path.GetDirectoryName(exe), UseShellExecute = false, CreateNoWindow = true };
+                ServerProc = Process.Start(psi);
+
+                bool exitedEarly = false;
+                for (int i = 0; i < 90; i++)
                 {
-                    using (WebClient wc = new WebClient())
+                    Thread.Sleep(450);
+                    if (ServerProc.HasExited)
                     {
-                        if (wc.DownloadString("http://127.0.0.1:" + ServerPort + "/health").Contains("ok"))
+                        exitedEarly = true;
+                        if (attempt == 0) { if (log != null) log("[INFO] Retrying llama-server in standard compatibility mode..."); break; }
+                        if (log != null) log("[ERROR] llama-server exited early (code " + ServerProc.ExitCode + ").");
+                        return false;
+                    }
+                    try
+                    {
+                        using (WebClient wc = new WebClient())
                         {
-                            ActiveGgufPath = ggufPath; ActiveLoraPath = loraPath ?? ""; ActiveParallelSlots = slots; ActiveModelAlias = Path.GetFileNameWithoutExtension(ggufPath);
-                            if (log != null) log("[OK] Model loaded on 127.0.0.1:" + ServerPort);
-                            return true;
+                            if (wc.DownloadString("http://127.0.0.1:" + ServerPort + "/health").Contains("ok"))
+                            {
+                                ActiveGgufPath = ggufPath; ActiveLoraPath = loraPath ?? ""; ActiveParallelSlots = slots; ActiveModelAlias = Path.GetFileNameWithoutExtension(ggufPath);
+                                if (log != null) log("[OK] Model loaded on 127.0.0.1:" + ServerPort + " (slots=" + slots + ")");
+                                return true;
+                            }
                         }
                     }
+                    catch { }
                 }
-                catch { }
+                if (!exitedEarly) return false;
             }
             return false;
         }
@@ -319,7 +336,7 @@ namespace ACTU
             {
                 { "model", "local-actu" }, { "messages", messages },
                 { "temperature", temp }, { "top_p", topP }, { "top_k", topK },
-                { "min_p", minP }, { "repeat_penalty", repeatPen }, { "stream", useStream }
+                { "min_p", minP }, { "repeat_penalty", repeatPen }, { "cache_prompt", true }, { "stream", useStream }
             };
             if (maxTokens > 0) payload["max_tokens"] = maxTokens;
             if (seed >= 0) payload["seed"] = seed;

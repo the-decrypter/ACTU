@@ -276,11 +276,11 @@ def run_qlora_training(args):
         if enc["input_ids"].shape[1] >= 4:
             samples.append(enc["input_ids"])
 
-    optimizer = torch.optim.AdamW(
-        [p for p in model.parameters() if p.requires_grad],
-        lr=args.learning_rate,
-        weight_decay=0.01,
-    )
+    trainable_params = [p for p in model.parameters() if p.requires_grad]
+    try:
+        optimizer = torch.optim.AdamW(trainable_params, lr=args.learning_rate, weight_decay=0.01, fused=(device == "cuda"))
+    except Exception:
+        optimizer = torch.optim.AdamW(trainable_params, lr=args.learning_rate, weight_decay=0.01)
 
     grad_accum = max(1, args.grad_accum)
     total_examples = len(samples) * args.epochs
@@ -288,7 +288,14 @@ def run_qlora_training(args):
     if args.max_steps > 0:
         total_steps = min(total_steps, args.max_steps)
 
-    print(f"[TRAINER] Starting REAL backpropagation: {total_steps} optimizer steps ({args.epochs} epochs, lr={args.learning_rate})...", flush=True)
+    warmup_steps = max(2, int(total_steps * 0.10))
+    def lr_lambda(cur_step):
+        if cur_step < warmup_steps:
+            return float(cur_step + 1) / float(max(1, warmup_steps))
+        prog = float(cur_step - warmup_steps) / float(max(1, total_steps - warmup_steps))
+        return max(0.08, 0.5 * (1.0 + math.cos(math.pi * min(1.0, prog))))
+    scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, lr_lambda)
+    print(f"[TRAINER] Starting REAL backpropagation: {total_steps} steps (Fused CUDA AdamW + Cosine Warmup LR={args.learning_rate})...", flush=True)
     start_t = time.time()
     step = 0
     running_loss = 0.0
@@ -309,6 +316,7 @@ def run_qlora_training(args):
             if accum_count >= grad_accum or (epoch == args.epochs - 1 and idx == len(samples) - 1):
                 torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
                 optimizer.step()
+                scheduler.step()
                 optimizer.zero_grad()
                 step += 1
                 avg_loss = running_loss / max(1, accum_count)

@@ -75,7 +75,7 @@ namespace ACTU
         protected StackPanel cStreamPanel;
         protected ScrollViewer cStreamScroll;
         protected TextBox cInput, cRootPath, cSysOver, cMemBox;
-        protected ComboBox cAgentCombo, cRagCombo;
+        protected ComboBox cAgentCombo, cRagCombo, cThinkMode;
         protected CheckBox cUseWeb, cUseDisk, cAllowShell, cVoiceTts, cAutoAgent;
         protected Slider cTempSlider;
         protected TextBlock cBadgeLbl;
@@ -366,7 +366,7 @@ namespace ACTU
             AddNavGroup(navStack, "System & Hardware");
             AddNavItem(navStack, "09", "Hardware", "Universal PC Specs & Skip-If-Installed Deps", "^9");
             AddNavItem(navStack, "10", "GPU Unlock", "Guided RTX / Ampere Tensor Unlock & USB", "RTX");
-            NavUpdBadge   = AddNavItem(navStack, "11", "Updates", "GitHub Releases Auto-Updater & Legacy Cleaner", "v5.3");
+            NavUpdBadge   = AddNavItem(navStack, "11", "Updates", "GitHub Releases Auto-Updater & Legacy Cleaner", "v5.4");
             AddNavGroup(navStack, "Pro Tools");
             NavApiBadge   = AddNavItem(navStack, "12", "Local API", "OpenAI-Compatible Local API Gateway", "OFF");
             AddNavItem(navStack, "13", "Agent Crew", "Multi-Agent Debate & Collaboration Studio", "CREW");
@@ -1566,6 +1566,13 @@ namespace ACTU
             insp.Children.Add(WpfTheme.Field("Attach Offline Knowledge RAG", cRagCombo));
 
             TextBlock dt;
+            cThinkMode = MakeCombo(new string[] {
+                "Balanced Think (<think> Trace)",
+                "Fast Direct (Zero Overhead)",
+                "Deep Verify (Think + Self-Critique Pass)",
+                "Multi-Angle Synthesis (2 Angles -> Best)"
+            }, 0);
+            insp.Children.Add(WpfTheme.Field("AI Thinking & Reasoning Engine", cThinkMode));
             insp.Children.Add(WpfTheme.SliderRow("Live Temperature", 0.0, 1.5, 0.72, 0.05, "", out cTempSlider, out dt, null));
 
             cSysOver = new TextBox { AcceptsReturn = true, Height = 46, TextWrapping = TextWrapping.Wrap };
@@ -1626,8 +1633,38 @@ namespace ACTU
             metaRow.Children.Add(lm);
             st.Children.Add(metaRow);
 
+            // Parse <think>...</think> reasoning trace into a clean collapsible matte Expander!
+            string bodyText = text ?? "";
+            if (!isUser)
+            {
+                Match mt = Regex.Match(bodyText, @"<think>([\s\S]*?)</think>", RegexOptions.IgnoreCase);
+                if (mt.Success)
+                {
+                    string thinkTxt = mt.Groups[1].Value.Trim();
+                    bodyText = Regex.Replace(bodyText, @"<think>[\s\S]*?</think>", "", RegexOptions.IgnoreCase).Trim();
+                    if (!string.IsNullOrEmpty(thinkTxt))
+                    {
+                        Expander thinkExp = new Expander
+                        {
+                            Header = "AI Reasoning Trace (" + thinkTxt.Length + " chars -- click to inspect)",
+                            IsExpanded = false,
+                            Margin = new Thickness(0, 0, 0, 8)
+                        };
+                        TextBox tBox = new TextBox
+                        {
+                            Text = thinkTxt, IsReadOnly = true, BorderThickness = new Thickness(0),
+                            Background = Brushes.Transparent, TextWrapping = TextWrapping.Wrap,
+                            FontFamily = WpfTheme.FontMono, FontSize = 11.5, Padding = new Thickness(2)
+                        };
+                        tBox.SetResourceReference(TextBox.ForegroundProperty, "MutedBrush");
+                        thinkExp.Content = tBox;
+                        st.Children.Add(thinkExp);
+                    }
+                }
+            }
+
             // Parse fenced code blocks and render inline RUN + COPY sandbox cards!
-            string[] parts = Regex.Split(text ?? "", @"```(\w*)\r?\n?([\s\S]*?)```");
+            string[] parts = Regex.Split(bodyText, @"```(\w*)\r?\n?([\s\S]*?)```");
             for (int i = 0; i < parts.Length; i += 3)
             {
                 if (!string.IsNullOrEmpty(parts[i]))
@@ -1750,6 +1787,7 @@ namespace ACTU
             cSendBtn.IsEnabled = false; cStopGenBtn.IsEnabled = true;
 
             bool useWeb = (cUseWeb.IsChecked == true), useDisk = (cUseDisk.IsChecked == true), useShell = (cAllowShell.IsChecked == true), tts = (cVoiceTts.IsChecked == true), autoAgent = (cAutoAgent.IsChecked == true);
+            int thinkModeIdx = cThinkMode != null ? cThinkMode.SelectedIndex : 0;
             string root = cRootPath.Text.Trim(), ragCol = cRagCombo.SelectedIndex > 0 ? cRagCombo.SelectedItem.ToString() : "", sysOver = cSysOver.Text.Trim();
             double temp = cTempSlider.Value;
 
@@ -1814,7 +1852,52 @@ namespace ACTU
                             { "content", "AUTONOMOUS AGENT TOOLS: To gather info or verify code before your final answer, emit a single line with one of:\n[TOOL:WEB <search query>]\n[TOOL:RAG <knowledge query>]\n[TOOL:PYTHON <1-line python expression>]\n[TOOL:CALC <math expression>]\n[TOOL:READ <filename>]\nIf no tool is needed, reply directly in clear English." }
                         });
                     }
-                    Dictionary<string, object> res = LlamaEngine.ChatCompletionStream(payload, temp, sp.TopP, sp.TopK, sp.MinP, sp.RepeatPenalty, sp.MaxTokens, sp.Seed, delegate(string tok) { Ui(delegate() { liveTb.AppendText(tok); cStreamScroll.ScrollToEnd(); }); });
+                    // Keep static system prompt at index 0 for 90%+ GPU KV-cache reuse; append dynamic thinking directives to the user turn!
+                    if (thinkModeIdx == 0 && !autoAgent)
+                    {
+                        payload.Add(new Dictionary<string, string> { { "role", "system" }, { "content", "THINKING PROTOCOL: First reason concisely step-by-step inside <think>...</think> tags (verify facts, math, and edge cases), then output a crystal-clear, direct final English answer after </think>." } });
+                    }
+
+                    Dictionary<string, object> res = null;
+                    if (thinkModeIdx == 2 && !autoAgent)
+                    {
+                        // DEEP VERIFY: Pass 1 silent reasoned draft -> Pass 2 adversarial self-critique & verified streaming final answer!
+                        Ui(delegate() { liveTb.Text = "[THINKING PASS 1/2: Drafting reasoned solution...]"; });
+                        List<Dictionary<string, string>> p1 = new List<Dictionary<string, string>>(payload);
+                        p1.Add(new Dictionary<string, string> { { "role", "system" }, { "content", "Think carefully step-by-step and produce a thorough technical draft answer in English." } });
+                        Dictionary<string, object> dRes = LlamaEngine.ChatCompletion(p1, Math.Max(0.15, temp - 0.15), sp.TopP, sp.TopK, sp.MinP, sp.RepeatPenalty, Math.Min(900, sp.MaxTokens > 0 ? sp.MaxTokens : 900), sp.Seed);
+                        string draft = dRes.ContainsKey("reply") ? dRes["reply"].ToString() : "";
+
+                        Ui(delegate() { liveTb.Text = "[THINKING PASS 2/2: Self-critiquing draft for bugs/flaws -> streaming final answer...]\n\n"; });
+                        List<Dictionary<string, string>> p2 = new List<Dictionary<string, string>>(payload);
+                        p2.Add(new Dictionary<string, string> { { "role", "assistant" }, { "content", draft } });
+                        p2.Add(new Dictionary<string, string> { { "role", "user" }, { "content", "CRITICAL SELF-AUDIT: Check your draft above for any factual errors, logic gaps, missing steps, or bugs. Output your short audit inside <think>...</think> tags, then write the final, polished, error-free English answer." } });
+                        res = LlamaEngine.ChatCompletionStream(p2, Math.Max(0.1, temp - 0.2), sp.TopP, sp.TopK, sp.MinP, sp.RepeatPenalty, sp.MaxTokens, sp.Seed, delegate(string tok) { Ui(delegate() { liveTb.AppendText(tok); cStreamScroll.ScrollToEnd(); }); });
+                        toolsUsed.Add("DEEP-VERIFY");
+                    }
+                    else if (thinkModeIdx == 3 && !autoAgent)
+                    {
+                        // MULTI-ANGLE SYNTHESIS: 2 independent approaches -> synthesize the strongest final deliverable!
+                        Ui(delegate() { liveTb.Text = "[MULTI-ANGLE 1/3: Generating direct pragmatic angle...]"; });
+                        List<Dictionary<string, string>> a1 = new List<Dictionary<string, string>>(payload);
+                        a1.Add(new Dictionary<string, string> { { "role", "system" }, { "content", "Give the fastest, most pragmatic, minimal solution in English." } });
+                        string r1 = LlamaEngine.ChatCompletion(a1, 0.35, sp.TopP, sp.TopK, sp.MinP, sp.RepeatPenalty, 600, sp.Seed)["reply"].ToString();
+
+                        Ui(delegate() { liveTb.Text = "[MULTI-ANGLE 2/3: Generating deep edge-case & first-principles angle...]"; });
+                        List<Dictionary<string, string>> a2 = new List<Dictionary<string, string>>(payload);
+                        a2.Add(new Dictionary<string, string> { { "role", "system" }, { "content", "Approach from first principles, spotting hidden edge cases, failure modes, and optimal architecture." } });
+                        string r2 = LlamaEngine.ChatCompletion(a2, 0.75, sp.TopP, sp.TopK, sp.MinP, sp.RepeatPenalty, 600, sp.Seed)["reply"].ToString();
+
+                        Ui(delegate() { liveTb.Text = "[MULTI-ANGLE 3/3: Synthesizing strongest final answer...]\n\n"; });
+                        List<Dictionary<string, string>> synth = new List<Dictionary<string, string>>(payload);
+                        synth.Add(new Dictionary<string, string> { { "role", "user" }, { "content", "Synthesize the best elements of BOTH candidate answers below into ONE unified, crystal-clear English final answer. Briefly explain what you kept inside <think>...</think> tags first.\n\nANGLE A (Pragmatic):\n" + r1 + "\n\nANGLE B (First-Principles):\n" + r2 } });
+                        res = LlamaEngine.ChatCompletionStream(synth, Math.Max(0.2, temp - 0.15), sp.TopP, sp.TopK, sp.MinP, sp.RepeatPenalty, sp.MaxTokens, sp.Seed, delegate(string tok) { Ui(delegate() { liveTb.AppendText(tok); cStreamScroll.ScrollToEnd(); }); });
+                        toolsUsed.Add("MULTI-ANGLE");
+                    }
+                    else
+                    {
+                        res = LlamaEngine.ChatCompletionStream(payload, temp, sp.TopP, sp.TopK, sp.MinP, sp.RepeatPenalty, sp.MaxTokens, sp.Seed, delegate(string tok) { Ui(delegate() { liveTb.AppendText(tok); cStreamScroll.ScrollToEnd(); }); });
+                    }
                     if (autoAgent)
                     {
                         for (int step = 0; step < 4; step++)
