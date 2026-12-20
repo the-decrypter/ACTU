@@ -266,7 +266,7 @@ namespace ACTU
 
             int rawSteps = Math.Max(1, (int)Math.Ceiling((spec.DatasetSamples * spec.TrainingEpochs) / 2.0));
             est.PlannedSteps = spec.TrainingMode == "scratch"
-                ? Math.Max(150, spec.MaxSteps)
+                ? Math.Max(1200, spec.MaxSteps)
                 : (spec.MaxSteps > 0 ? Math.Min(rawSteps, spec.MaxSteps) : rawSteps);
 
             double rankMult = 1.0 + Math.Max(0, spec.LoraRank - 8) * 0.008;
@@ -398,7 +398,12 @@ namespace ACTU
             if (isNvidia && mode == "qlora") checkArgs += " --require-bitsandbytes";
             if (HardwareEngine.RunProcessCapture(venvPy, checkArgs, 60000).Trim() != "ACTU_TRAINER_READY")
             {
-                if (mode == "qlora")
+                if (mode == "scratch")
+                {
+                    if (HardwareEngine.RunProcessStreaming(venvPy, "-m pip --isolated install tokenizers==0.22.2", log) != 0)
+                        return false;
+                }
+                else
                 {
                     log("[SETUP] Repairing the Python trainer packages. Your models and training data are kept.");
                     string legacyKernels = HardwareEngine.RunProcessCapture(venvPy, "-m pip show kernels", 15000);
@@ -757,7 +762,7 @@ namespace ACTU
                         if (corpusStr.Length > 0)
                         {
                             int off = ((i - 1) * 600) % Math.Max(1, corpusStr.Length);
-                            slice = corpusStr.Substring(off, Math.Min(900, corpusStr.Length - off));
+                            slice = corpusStr.Substring(off, Math.Min(mode == "scratch" ? 1600 : 900, corpusStr.Length - off));
                         }
 
                         string teacherPrompt =
@@ -775,7 +780,7 @@ namespace ACTU
                         {
                             Dictionary<string, object> r = LlamaEngine.ChatCompletion(
                                 new List<Dictionary<string, string>> { new Dictionary<string, string> { { "role", "user" }, { "content", teacherPrompt } } },
-                                0.8, 0.92, 40, 0.05, 1.12, 340, -1);
+                                0.8, 0.92, 40, 0.05, 1.12, mode == "scratch" ? 900 : 340, -1);
                             string txt = r.ContainsKey("reply") ? r["reply"].ToString() : "";
                             Match m = Regex.Match(txt, @"Q:\s*(.+?)\s*A:\s*(.+?)$", RegexOptions.Singleline);
                             if (m.Success)
@@ -852,6 +857,8 @@ namespace ACTU
                 "--system-prompt \"" + sysCompact + "\" " +
                 "--epochs " + spec.TrainingEpochs + " " +
                 "--max-steps " + spec.MaxSteps + tuningArgs;
+            if (mode == "scratch" && spec.IncludeVerifiedResearch && savedPairs >= 2)
+                pyArgs += " --research-dataset \"" + ResearchEngine.VerifiedDatasetPath + "\"";
             if (mode == "qlora")
             {
                 pyArgs += " --prepared-model \"" + preparedModel + "\"";

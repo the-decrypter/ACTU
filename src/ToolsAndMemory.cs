@@ -220,7 +220,7 @@ namespace ACTU
                 sb.AppendLine("[ACTU WORKSTATION STATS]:");
                 sb.AppendLine("  Knowledge Folder : " + KnowledgeDir);
                 sb.AppendLine("  Scraped Files    : " + fc + " (" + Math.Round(bytes / (1024.0 * 1024.0), 2) + " MB) | FTS5 Index: " + (hasFts ? "ACTIVE" : "NONE"));
-                sb.AppendLine("  Saved training pairs: " + (ResearchEngine.SavedPairs < 0 ? "Counting…" : ResearchEngine.SavedPairs.ToString("N0")) + " | Drive Free: " + GetDriveFreeGb(KnowledgeDir) + " GB");
+                sb.AppendLine("  Saved training pairs: " + (ResearchEngine.SavedPairs < 0 ? "Countingâ€¦" : ResearchEngine.SavedPairs.ToString("N0")) + " | Drive Free: " + GetDriveFreeGb(KnowledgeDir) + " GB");
                 sb.AppendLine("  Active Engine    : " + (LlamaEngine.IsServerOnline() ? ("ONLINE (" + LlamaEngine.ActiveModelAlias + ")") : "IDLE"));
                 usedTags.Add("STATS");
             }
@@ -430,19 +430,25 @@ namespace ACTU
             return added;
         }
 
-        public static string QueryKnowledge(string colName, string query, int maxChars)
+        public static string QueryIndexedKnowledge(string query, int maxChars)
         {
             string ftsDb = Path.Combine(KnowledgeDir, "knowledge_fts.db");
             string ftsPy = Path.Combine(ForgeEngine.TrainerDir, "fts_query.py");
-            if ((string.IsNullOrEmpty(colName) || colName == "Scraped" || colName == "(All FTS5)") && File.Exists(ftsDb) && File.Exists(ftsPy))
+            if (!File.Exists(ftsDb) || !File.Exists(ftsPy)) return "";
+            string py = ResearchEngine.FindAnyPythonExe();
+            if (string.IsNullOrEmpty(py)) return "";
+            string result = HardwareEngine.RunProcessCapture(py, "\"" + ftsPy + "\" --db \"" + ftsDb +
+                "\" --query \"" + query.Replace("\"", " ").TrimEnd('\\') + "\" --limit 4", 7500).Trim();
+            if (!result.StartsWith("[", StringComparison.Ordinal)) return "";
+            return result.Length > maxChars ? result.Substring(0, maxChars) : result;
+        }
+
+        public static string QueryKnowledge(string colName, string query, int maxChars)
+        {
+            if (string.IsNullOrEmpty(colName) || colName == "Scraped" || colName == "(All FTS5)")
             {
-                string py = ResearchEngine.FindAnyPythonExe();
-                if (!string.IsNullOrEmpty(py))
-                {
-                    string ftsOut = HardwareEngine.RunProcessCapture(py, "\"" + ftsPy + "\" --db \"" + ftsDb + "\" --query \"" + query.Replace("\"", " ") + "\" --limit 6", 4000).Trim();
-                    if (!string.IsNullOrEmpty(ftsOut))
-                        return ftsOut.Length > maxChars ? ftsOut.Substring(0, maxChars) : ftsOut;
-                }
+                string indexed = QueryIndexedKnowledge(query, maxChars);
+                if (!string.IsNullOrEmpty(indexed)) return indexed;
             }
 
             string colDir = string.IsNullOrEmpty(colName) ? KnowledgeDir : Path.Combine(KnowledgeDir, Sanitize(colName));

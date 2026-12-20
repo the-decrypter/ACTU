@@ -46,6 +46,23 @@ def main():
     ck = torch.load(args.ckpt, map_location=device, weights_only=False)
 
 
+    if ck.get("format") == "actu-bpe-v1":
+        if ck.get("validation_loss", float("inf")) > 5.0:
+            print("The student needs more varied training examples before I can show a reliable generated answer. "
+                  "Use 02 Knowledge Scraper to collect and verify more examples, then train again.")
+            return
+        from scratch_model import ScratchStudent, generate
+        from tokenizers import Tokenizer
+        tokenizer = Tokenizer.from_str(ck["tokenizer"])
+        tokenizer.encode_special_tokens = True
+        model = ScratchStudent(**ck["config"]).to(device)
+        model.load_state_dict(ck["state_dict"])
+        model.eval()
+        answer = generate(tokenizer, model, args.prompt, ck["config"]["context"], args.max_new, args.temp, device)
+        print(answer or "The student did not produce an answer for this prompt.")
+        return
+
+
     stoi, itos = ck["stoi"], ck["itos"]
 
 

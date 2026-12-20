@@ -61,3 +61,20 @@ Supply your own general-purpose JSONL to mix in one general example per three
 coding examples while general examples remain. In **Train New AI**, choose the
 export with **JSONL** and leave saved-curriculum reuse off. The 1.5B QLoRA student
 is the starting point for an RTX 3070 with 8 GB of VRAM.
+
+### Focused web research in 02 Knowledge Scraper
+
+Keep **Focused web search and full page passages** enabled. Enter a topic such
+as **build a complete website with HTML, CSS, and JavaScript**, or supply public
+documentation URLs. ACTU builds a plan of up to 1,000 searches, opens public
+results, and queues readable passages with source links. Use **+ Queue** to
+steer a running search, and **Verify Pending With AI** to start checking a
+separate batch while continuous scraping continues.
+
+For a student with random initial weights, choose **Random-weight student** in
+**Train New AI** and keep **Include All Verified Live Research Knowledge**
+enabled. The student requires at least 256 distinct usable examples and keeps
+the checkpoint with the best held-out answer loss. Workbench can show indexed
+scraper sources and withhold generated answers when the held-out score is poor.
+Collecting new sources updates the index when those sources are verified; train
+again to incorporate them into student weights.

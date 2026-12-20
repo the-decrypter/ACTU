@@ -276,7 +276,7 @@ def main():
                     url = (it.get("url") or "").replace("|", " ")
                     snip = it.get("snippet") or ""
                     q_txt = it.get("q") or f"Explain {title} clearly in English."
-                    a_txt = it.get("a") or snip[:1800]
+                    a_txt = it.get("a") or snip[:3600 if src == "WEB" else 1800]
 
                     if vd == "VERIFIED":
                         st["verified"] += 1

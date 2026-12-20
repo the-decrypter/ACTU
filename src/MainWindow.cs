@@ -704,7 +704,7 @@ namespace ACTU
             tMode = new ComboBox();
             tMode.Items.Add("Fluent English Baseline + Real QLoRA Training (Recommended)");
             tMode.Items.Add("Micro English Baseline (SmolLM2-360M) Fast Fine-Tune (Fluent English)");
-            tMode.Items.Add("Experimental Raw Random-Init Baby GPT (No Baseline -- Gibberish Risk)");
+            tMode.Items.Add("Random-weight student (no baseline, 256+ examples required)");
             tMode.SelectedIndex = 0;
             tMode.SelectionChanged += new SelectionChangedEventHandler(delegate(object s, SelectionChangedEventArgs e) { UpdateTrainingEstimate(); });
             left.Children.Add(WpfTheme.TwoCol(WpfTheme.Field("New AI Name (Trained Into Weights)", tName), WpfTheme.Field("Neural Training Mode", tMode), 10));
@@ -1049,7 +1049,7 @@ namespace ACTU
         {
             if (tEstLbl == null || tStudent == null || tStops == null || tIncRes == null || tReuseCurriculum == null || tCWeb == null || tBadCustom == null) return;
             TrainingEstimate est = ForgeEngine.EstimateTrainingBreakdown(CollectTrainerSpec(), HW);
-            tEstLbl.Text = est.SummaryText + "  |  Saved training pairs: " + (ResearchEngine.SavedPairs < 0 ? "Counting…" : ResearchEngine.SavedPairs.ToString("N0"));
+            tEstLbl.Text = est.SummaryText + "  |  Saved training pairs: " + (ResearchEngine.SavedPairs < 0 ? "CountingÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦" : ResearchEngine.SavedPairs.ToString("N0"));
         }
 
         private void StartRealTraining()
@@ -1108,6 +1108,8 @@ namespace ACTU
             rAutoAcceptChk.Unchecked += new RoutedEventHandler(delegate(object s, RoutedEventArgs e) { ResearchEngine.AutoAcceptKnowledge = false; });
             left.Children.Add(rFollowOutboundChk); left.Children.Add(rCommonCrawlChk); left.Children.Add(rBulkStreamsChk); left.Children.Add(rWorldModeChk); left.Children.Add(rEnglishOnlyChk); left.Children.Add(rUnlimitedChk); left.Children.Add(rAutoAcceptChk);
 
+            CheckBox webFocused = new CheckBox { Content = "Focused web search and full page passages", IsChecked = true };
+            left.Children.Add(webFocused);
             CheckBox continuous = new CheckBox { Content = "Run until stopped (respect storage cap)", IsChecked = true };
             CheckBox scheduledVerify = new CheckBox { Content = "Run selected verifier every 5 hours", IsChecked = true };
             CheckBox seedDataset = new CheckBox { Content = "Seed an empty corpus with starter examples", IsChecked = true };
@@ -1172,7 +1174,7 @@ namespace ACTU
             left.Children.Add(rReddit); left.Children.Add(rDevTo); left.Children.Add(rWikibooks); left.Children.Add(rCrossref);
             left.Children.Add(rBooks); left.Children.Add(rWikt);
 
-            rStartBtn = WpfTheme.Btn("START 14-SOURCE HYPER-SCRAPE", "PrimaryBtn");
+            rStartBtn = WpfTheme.Btn("Start research", "PrimaryBtn");
             rStartBtn.Padding = new Thickness(12, 10, 12, 10); rStartBtn.Margin = new Thickness(0, 0, 0, 8);
             rStartBtn.Click += new RoutedEventHandler(delegate(object s, RoutedEventArgs e)
             {
@@ -1182,7 +1184,7 @@ namespace ACTU
                 ResearchEngine.StartTimedScrape(
                     rDomain.Text, rSeedUrls.Text, (rFollowOutboundChk.IsChecked == true), (rCommonCrawlChk.IsChecked == true), (int)Math.Round(rBandwidthSlider.Value),
                     (rUnlimitedChk.IsChecked == true), (int)Math.Round(rMaxItemsSlider.Value),
-                    (int)Math.Round(rMinutes.Value), continuous.IsChecked == true, scheduledVerify.IsChecked == true, seedDataset.IsChecked == true, (int)Math.Round(rCapMb.Value),
+                    (int)Math.Round(rMinutes.Value), continuous.IsChecked == true, scheduledVerify.IsChecked == true, seedDataset.IsChecked == true, webFocused.IsChecked == true, (int)Math.Round(rCapMb.Value),
                     (int)Math.Round(rWorkersSlider.Value), modeKey, (rAutoAcceptChk.IsChecked == true),
                     (rWorldModeChk.IsChecked == true), (rEnglishOnlyChk.IsChecked == true), (rBulkStreamsChk.IsChecked == true),
                     rWeb.IsChecked == true, rWiki.IsChecked == true, rWikiRand.IsChecked == true, rSimpleWiki.IsChecked == true,
@@ -1210,6 +1212,11 @@ namespace ACTU
             rVerifyNowBtn = WpfTheme.Btn("Verify Pending With AI", "WarnBtn"); rVerifyNowBtn.Margin = new Thickness(0, 6, 0, 0);
             rVerifyNowBtn.Click += new RoutedEventHandler(delegate(object s, RoutedEventArgs e)
             {
+                if (ResearchEngine.CanVerifyDuringScrape)
+                {
+                    ResearchEngine.QueueVerificationNow();
+                    return;
+                }
                 GgufCatalogEntry tc = LlamaEngine.Catalog[Math.Max(0, rTeacher.SelectedIndex)];
                 WasResearching = true;
                 ResearchEngine.StartVerifyPendingOnly(tc.FileName, tc.DirectUrl, rWiki.IsChecked == true, rSo.IsChecked == true, rWeb.IsChecked == true, 99);
@@ -1255,7 +1262,7 @@ namespace ACTU
             Grid statsGrid = new Grid();
             for (int c = 0; c < 6; c++) statsGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             statsGrid.Children.Add(MakeStatCell6("THIS SCRAPE", "0 docs", out rsScraped, 0, "InkBrush"));
-            statsGrid.Children.Add(MakeStatCell6("SAVED / PENDING", "Counting…", out rsVer, 1, "OkBrush"));
+            statsGrid.Children.Add(MakeStatCell6("SAVED / PENDING", "CountingÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦", out rsVer, 1, "OkBrush"));
             statsGrid.Children.Add(MakeStatCell6("LIVE SPEED", "0 /sec", out rsSpeed, 2, "WarnBrush"));
             statsGrid.Children.Add(MakeStatCell6("TIME REMAINING", "--", out rsTimeRem, 3, "SignalBrush"));
             statsGrid.Children.Add(MakeStatCell6("CAP REMAINING", "500 MB", out rsCapRem, 4, "InfoBrush"));
@@ -1338,7 +1345,7 @@ namespace ACTU
                 ? ("AI Check " + vDone + "/" + vTot)
                 : (sessScr.ToString("N0") + " docs this run");
             long saved = ResearchEngine.SavedPairs, queued = ResearchEngine.QueuedDocs;
-            rsVer.Text = saved < 0 || queued < 0 ? "Counting…" : saved.ToString("N0") + " / " + queued.ToString("N0");
+            rsVer.Text = saved < 0 || queued < 0 ? "CountingÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦" : saved.ToString("N0") + " / " + queued.ToString("N0");
             rsSpeed.Text = dps.ToString("F0", CultureInfo.InvariantCulture) + "/s | " + liveMbps.ToString("F0", CultureInfo.InvariantCulture) + " Mbps";
             int vEta = snap.ContainsKey("verify_eta_sec") ? (int)snap["verify_eta_sec"] : 0;
             rsTimeRem.Text = running ? (phase == "AI_VERIFYING" ? ("AI ETA " + Theme.FormatSeconds(vEta)) : Theme.FormatSeconds(remSec)) : ((ResearchEngine.UnlimitedUntilTimeLimit ? "UNLIMITED" : (maxIt + " items")) + " / " + ResearchEngine.ScrapeMinutesBudget + "m");
@@ -1349,11 +1356,11 @@ namespace ACTU
 
             rActivityLbl.Text = (running ? ("[" + phase + "] ") : "[READY] ") + snap["activity"];
             rStartBtn.IsEnabled = !running;
-            rVerifyNowBtn.IsEnabled = !running;
+            rVerifyNowBtn.IsEnabled = !running || (ResearchEngine.CanVerifyDuringScrape && phase != "AI_VERIFYING");
             rPauseBtn.IsEnabled = running; rPauseBtn.Content = paused ? "Resume" : "Pause";
             rStopBtn.IsEnabled = running;
 
-            NavResBadge.Text = saved < 0 ? "…" : saved.ToString("N0");
+            NavResBadge.Text = saved < 0 ? "ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦" : saved.ToString("N0");
             NavResBadge.SetResourceReference(TextBlock.ForegroundProperty, running ? "OkBrush" : "MutedBrush");
 
 
@@ -1847,7 +1854,9 @@ namespace ACTU
                     if (sp.TrainingMode == "scratch" && !string.IsNullOrEmpty(sp.ScratchCheckpointPath) && File.Exists(sp.ScratchCheckpointPath))
                     {
                         Stopwatch sw = Stopwatch.StartNew();
-                        string rep = HardwareEngine.RunProcessCapture(ForgeEngine.GetTrainerPythonExe(),
+                        string sources = sp.IncludeVerifiedResearch ? ToolsAndMemory.QueryIndexedKnowledge(msg, 5200) : "";
+                        string rep = !string.IsNullOrEmpty(sources) ? "From your saved Knowledge Scraper sources:\n\n" + sources :
+                            HardwareEngine.RunProcessCapture(ForgeEngine.GetTrainerPythonExe(),
                             "\"" + System.IO.Path.Combine(ForgeEngine.TrainerDir, "infer_scratch.py") + "\" --ckpt \"" + sp.ScratchCheckpointPath + "\" --prompt \"" + msg.Replace("\"", "'") + "\" --temp " + temp.ToString(CultureInfo.InvariantCulture), 30000).Trim();
                         sw.Stop();
                         Ui(delegate()

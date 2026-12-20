@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.Linq;
 using System.Net;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -57,11 +58,24 @@ namespace ACTU
         public static string VerifiedDatasetPath { get { return Path.Combine(ToolsAndMemory.KnowledgeDir, "verified_dataset.jsonl"); } }
         public static string PendingVerifyPath { get { return Path.Combine(ToolsAndMemory.KnowledgeDir, "pending_verify.jsonl"); } }
         private static string VerificationBatchPath { get { return Path.Combine(ResearchDir, "pending_verify.inflight.jsonl"); } }
+        private static string WebPassageIndex { get { return Path.Combine(ResearchDir, "web_passages_seen.txt"); } }
         public static string FeedCachePath { get { return Path.Combine(ToolsAndMemory.KnowledgeDir, "live_feed.json"); } }
 
         private static readonly object SyncLock = new object();
         private static readonly object DiskWriteLock = new object();
         private static readonly object TeacherLock = new object();
+        private static readonly object WebLookupLock = new object();
+        private static readonly HashSet<string> SeenWebPages = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        private static int _verifyNow;
+        public static bool CanVerifyDuringScrape { get; private set; }
+        public static void QueueVerificationNow() { Interlocked.Exchange(ref _verifyNow, 1); }
+
+        private static readonly SemaphoreSlim SearchSlots = new SemaphoreSlim(2);
+        private static readonly SemaphoreSlim PageSlots = new SemaphoreSlim(8);
+        private static readonly SemaphoreSlim[] HostSlots = new SemaphoreSlim[] {
+            new SemaphoreSlim(2), new SemaphoreSlim(2), new SemaphoreSlim(2), new SemaphoreSlim(2),
+            new SemaphoreSlim(2), new SemaphoreSlim(2), new SemaphoreSlim(2), new SemaphoreSlim(2)
+        };
         private static readonly object BulkCursorLock = new object();
 
         // Ring-capped UI feed (keeps newest 600 items in RAM for smooth WPF UI while unlimited docs stream to disk!)
@@ -189,6 +203,14 @@ namespace ACTU
             ToolsAndMemory.InitDirs();
             Directory.CreateDirectory(ScrapedDocsDir);
             LoadFeedFromDisk();
+            try
+            {
+                if (File.Exists(WebPassageIndex))
+                    lock (SyncLock)
+                        foreach (string url in File.ReadLines(WebPassageIndex).Take(250000))
+                            if (!string.IsNullOrWhiteSpace(url)) SeenKeys.Add(url);
+            }
+            catch (IOException) { }
             RefreshStorageMetricsFull();
         }
 
@@ -572,7 +594,7 @@ namespace ACTU
             lock (DiskWriteLock) { ShardBuffer.Length = 0; JsonlBuffer.Length = 0; ShardItemCount = 0; CurrentShardIndex = 1; }
             if (Directory.Exists(ScrapedDocsDir)) Directory.Delete(ScrapedDocsDir, true);
             Directory.CreateDirectory(ScrapedDocsDir);
-            foreach (string path in new[] { VerifiedDatasetPath, PendingVerifyPath, VerificationBatchPath, FeedCachePath,
+            foreach (string path in new[] { VerifiedDatasetPath, PendingVerifyPath, VerificationBatchPath, FeedCachePath, WebPassageIndex,
                 Path.Combine(ResearchDir, "knowledge_fts.db"), Path.Combine(ResearchDir, "knowledge_fts.db-wal"),
                 Path.Combine(ResearchDir, "knowledge_fts.db-shm"), Path.Combine(ResearchDir, "knowledge_fts.db-journal") })
                 File.Delete(path);
@@ -651,7 +673,7 @@ namespace ACTU
             bool unlimitedItems,
             int maxItems,
             int durationMinutes,
-            bool continuous, bool scheduledVerify, bool seedDataset,
+            bool continuous, bool scheduledVerify, bool seedDataset, bool webFocused,
             int maxStorageMb,
             int workers,
             string mode,
@@ -667,6 +689,8 @@ namespace ACTU
         {
             if (IsRunning) return;
             InitDirs();
+            lock (SyncLock) { QueryQueue.Clear(); SeenQueries.Clear(); }
+            lock (WebLookupLock) { SeenWebPages.Clear(); }
 
             IsRunning = true;
             IsPaused = false;
@@ -676,7 +700,7 @@ namespace ACTU
 
             string domClean = (broadDomain ?? "").Trim();
             string domLow = domClean.ToLowerInvariant();
-            if (omniscientWorld || string.IsNullOrEmpty(domClean) || domLow == "everything" || domLow == "all" || domLow.Contains("everything in the world"))
+            if ((omniscientWorld && !webFocused) || string.IsNullOrEmpty(domClean) || domLow == "everything" || domLow == "all" || domLow.Contains("everything in the world"))
             {
                 OmniscientWorldMode = true;
                 ActiveDomain = string.IsNullOrEmpty(domClean) ? "Everything in the World (Universal English)" : domClean;
@@ -694,9 +718,11 @@ namespace ACTU
             ParallelWorkers = Math.Max(4, Math.Min(48, workers));
             ScrapeMode = continuous ? "scrape_then_verify" : string.IsNullOrEmpty(mode) ? "turbo_auto" : mode;
             AutoAcceptKnowledge = autoAccept;
+            CanVerifyDuringScrape = continuous && ScrapeMode == "scrape_then_verify";
+            Interlocked.Exchange(ref _verifyNow, 0);
             EnforceEnglishOnly = englishOnly;
-            UseBulkHighSpeedStreams = useBulkStreams;
-            UseCommonCrawlWet = useCommonCrawl;
+            UseBulkHighSpeedStreams = useBulkStreams && !webFocused;
+            UseCommonCrawlWet = useCommonCrawl && !webFocused;
             TargetSeedUrls = (seedUrls ?? "").Trim();
             FollowOutboundLinks = followOutbound;
             MaxDownloadMbps = Math.Max(10, Math.Min(1000, maxDownloadMbps));
@@ -730,11 +756,12 @@ namespace ACTU
                         ScrapeMinutesBudget * 60, (long)MaxStorageCapMb * 1024L * 1024L,
                         useBulkStreams, useWeb, useWiki, useWikiRand, useSimpleWiki, useSO, useGH, useArxiv, useHN,
                         useReddit, useDevTo, useWikibooks, useCrossref, useBooks, useWikt,
-                        teacherFile, teacherUrl, gpuLayers, continuous, scheduledVerify);
+                        teacherFile, teacherUrl, gpuLayers, continuous, scheduledVerify, webFocused);
                 }
                 catch (Exception ex) { CurrentActivity = "[ERROR] Scrape stopped: " + ex.Message; }
                 finally
                 {
+                    CanVerifyDuringScrape = false;
                     IsRunning = false; IsPaused = false; RemainingSeconds = 0;
                     if (CurrentPhase != "DONE") CurrentPhase = "DONE";
                     SaveFeedToDiskThrottled(true);
@@ -758,7 +785,7 @@ namespace ACTU
             bool useSO, bool useGH, bool useArxiv, bool useHN,
             bool useReddit, bool useDevTo, bool useWikibooks, bool useCrossref,
             bool useBooks, bool useWikt,
-            string teacherFile, string teacherUrl, int gpuLayers, bool continuous, bool scheduledVerify)
+            string teacherFile, string teacherUrl, int gpuLayers, bool continuous, bool scheduledVerify, bool webFocused)
         {
             Stopwatch sw = Stopwatch.StartNew();
             bool liveVerify = (ScrapeMode == "live_verify");
@@ -767,14 +794,23 @@ namespace ACTU
 
             if (liveVerify) teacherReady = BootTeacherModel(teacherFile, teacherUrl, gpuLayers);
 
-            EnqueueQueries(BuildSeedQueries(domain, 0));
+            List<string> webPlan = webFocused ? BuildWebSearchPlan(domain, OmniscientWorldMode) : null;
+            int webCursor = 0;
+            DateTime nextFollowupUtc = DateTime.MinValue;
+            if (webPlan == null) EnqueueQueries(BuildSeedQueries(domain, 0));
+            else
+            {
+                EnqueueQueries(TargetSeedUrls.Split(new[] { '\r', '\n', ',' }, StringSplitOptions.RemoveEmptyEntries).ToList());
+                if (OmniscientWorldMode || Regex.IsMatch(domain, @"website|web development|web design|html|javascript|css", RegexOptions.IgnoreCase))
+                    EnqueueQueries(new List<string> { "https://developer.mozilla.org/en-US/docs/Learn_web_development/Getting_started/Your_first_website" });
+            }
 
             CurrentPhase = "SCRAPING";
-            CurrentActivity = "[MACH JESUS] Launching Direct Parquet CDN Arrow Engine + " + ParallelWorkers + " parallel C# threads...";
+            CurrentActivity = webFocused ? "Searching topics and fetching readable pages" : "Starting configured research sources";
 
             // Launch MACH JESUS Direct Parquet CDN + Multi-Core Arrow Subprocess (1,000 - 10,000+ English docs/sec!)
             Thread machThread = null;
-            if ((useBulkStreams || UseCommonCrawlWet || !string.IsNullOrEmpty(TargetSeedUrls) || FollowOutboundLinks) && (ScrapeMode == "scrape_then_verify" || ScrapeMode == "turbo_auto"))
+            if (!webFocused && (useBulkStreams || UseCommonCrawlWet || !string.IsNullOrEmpty(TargetSeedUrls) || FollowOutboundLinks) && (ScrapeMode == "scrape_then_verify" || ScrapeMode == "turbo_auto"))
             {
                 machThread = new Thread(new ThreadStart(delegate()
                 {
@@ -813,7 +849,7 @@ namespace ACTU
                             RefreshStorageMetricsFull();
                             nextDiskCheck = DateTime.UtcNow.AddSeconds(10);
                         }
-                        if (continuous && scheduledVerify && postVerify && sw.Elapsed >= nextVerification
+                        if (continuous && postVerify && ((scheduledVerify && sw.Elapsed >= nextVerification) || Interlocked.CompareExchange(ref _verifyNow, 0, 0) == 1)
                             && !ForgeEngine.TrainRunning && (verifier == null || !verifier.IsAlive))
                         {
                             nextVerification = sw.Elapsed + TimeSpan.FromMinutes(1);
@@ -828,6 +864,7 @@ namespace ACTU
                             }
                             if (File.Exists(batch))
                             {
+                                Interlocked.Exchange(ref _verifyNow, 0);
                                 nextVerification = sw.Elapsed + TimeSpan.FromHours(5);
                                 verifier = new Thread(new ThreadStart(delegate
                                 {
@@ -847,7 +884,30 @@ namespace ACTU
                         }
                         int qCount;
                         lock (SyncLock) { qCount = QueryQueue.Count; }
-                        if (qCount < ParallelWorkers * 2) EnqueueQueries(BuildSeedQueries(domain, wave++));
+                        if (qCount < ParallelWorkers * 2)
+                        {
+                            if (webPlan == null) EnqueueQueries(BuildSeedQueries(domain, wave++));
+                            else if (webCursor < webPlan.Count)
+                            {
+                                int count = Math.Min(32, webPlan.Count - webCursor);
+                                EnqueueQueries(webPlan.GetRange(webCursor, count));
+                                webCursor += count;
+                            }
+                            else if (qCount == 0 && DateTime.UtcNow >= nextFollowupUtc)
+                            {
+                                nextFollowupUtc = DateTime.UtcNow.AddSeconds(30);
+                                var followups = new List<string>();
+                                lock (SyncLock)
+                                    foreach (ResearchFactItem card in LiveFeed.Where(card => card.SourceType == "WEB" && card.Title.EndsWith("(part 1)")).Reverse().Take(24))
+                                        followups.Add(System.Text.RegularExpressions.Regex.Replace(card.Title, @"\s*\(part 1\)$", "") +
+                                            " " + (wave % 2 == 0 ? "worked examples and documentation" : "related tutorial projects"));
+                                EnqueueQueries(followups);
+                                lock (SyncLock)
+                                    if (QueryQueue.Count == 0 && CurrentPhase == "SCRAPING")
+                                        CurrentActivity = "Search plan exhausted. Add a topic with + Queue to keep researching.";
+                                wave++;
+                            }
+                        }
                         SaveFeedToDiskThrottled(false);
                     }
                     Thread.Sleep(300);
@@ -856,7 +916,7 @@ namespace ACTU
             clockThread.IsBackground = true;
             clockThread.Start();
 
-            int workerCount = ParallelWorkers;
+            int workerCount = webFocused ? Math.Min(4, ParallelWorkers) : ParallelWorkers;
             Thread[] workers = new Thread[workerCount];
             for (int w = 0; w < workerCount; w++)
             {
@@ -873,10 +933,15 @@ namespace ACTU
 
                         string q = "";
                         lock (SyncLock) { if (QueryQueue.Count > 0) q = QueryQueue.Dequeue(); }
-                        if (string.IsNullOrEmpty(q)) q = WorldDomains[workerId % WorldDomains.Length];
+                        if (string.IsNullOrEmpty(q))
+                        {
+                            if (webFocused) { Thread.Sleep(300); continue; }
+                            q = WorldDomains[workerId % WorldDomains.Length];
+                        }
 
                         List<ResearchFactItem> harvested;
-                        if (isBulkWorker)
+                        if (webFocused) harvested = FetchWebArticlesParallel(q, 12);
+                        else if (isBulkWorker)
                         {
                             if ((workerId % 4) == 3)
                                 harvested = FetchOpenAlexBulk100(q);
@@ -896,9 +961,9 @@ namespace ACTU
                         {
                             if (TotalScrapedBytes >= capBytes) { Interlocked.Exchange(ref phase1Done, 1); break; }
                             ResearchFactItem item = harvested[i];
-                            if (EnforceEnglishOnly && !IsFluentEnglish(item.Snippet)) continue;
+                            if (EnforceEnglishOnly && item.SourceType != "WEB" && !IsFluentEnglish(item.Snippet)) continue;
 
-                            string dedupeKey = !string.IsNullOrEmpty(item.Title) ? item.Title : item.Url;
+                            string dedupeKey = item.SourceType == "WEB" ? item.Url : (!string.IsNullOrEmpty(item.Title) ? item.Title : item.Url);
                             bool acceptedSlot = false;
                             lock (SyncLock)
                             {
@@ -924,7 +989,14 @@ namespace ACTU
                                 item.Status = "HARVESTED";
                                 item.VerifyReason = "Scraped fast -- staged for Phase 2 Local AI Truth Verification...";
                                 Interlocked.Add(ref _sessionBytes, item.Snippet.Length);
-                                AppendPendingVerifyItem(item);
+                                if (AppendPendingVerifyItem(item) && item.SourceType == "WEB")
+                                {
+                                    try
+                                    {
+                                        lock (PendingFileLock) File.AppendAllText(WebPassageIndex, item.Url + "\n", Encoding.UTF8);
+                                    }
+                                    catch (IOException) { }
+                                }
                                 lock (batchLock) { if (sessionBatch.Count < 2000) sessionBatch.Add(item); }
                             }
                             else if (ScrapeMode == "turbo_auto")
@@ -1309,7 +1381,7 @@ namespace ACTU
             return sb.ToString();
         }
 
-        private static void AppendPendingVerifyItem(ResearchFactItem it)
+        private static bool AppendPendingVerifyItem(ResearchFactItem it)
         {
             try
             {
@@ -1326,8 +1398,9 @@ namespace ACTU
                 };
                 string line = ser.Serialize(row) + "\r\n";
                 lock (PendingFileLock) { File.AppendAllText(PendingVerifyPath, line, Encoding.UTF8); }
+                return true;
             }
-            catch { }
+            catch { return false; }
         }
 
         private static bool BootTeacherModel(string teacherFile, string teacherUrl, int gpuLayers)
@@ -1551,6 +1624,58 @@ namespace ACTU
             item.DistilledAnswer = ans;
         }
 
+        private static List<string> BuildWebSearchPlan(string domain, bool broad)
+        {
+            string[] webTopics = {
+                "build a complete website", "semantic HTML", "CSS grid", "responsive layout", "HTML forms",
+                "JavaScript DOM", "JavaScript modules", "fetch and JSON", "website navigation", "accessible websites",
+                "web typography", "image optimization", "responsive images", "CSS flexbox", "website deployment",
+                "static site generators", "web performance", "TypeScript frontend", "React components", "Vue components",
+                "server-rendered websites", "web APIs", "SQL-backed websites", "Flask websites", "ASP.NET websites",
+                "website testing", "mobile layouts", "CSS animations", "CSS custom properties", "web components",
+                "multilingual websites", "keyboard navigation", "pagination", "search interfaces", "frontend build tools",
+                "browser developer tools", "version control", "unit testing", "data visualization", "web documentation"
+            };
+            string[] angles = {
+                "step by step beginner tutorial", "full working example source code", "complete project walkthrough",
+                "official documentation with examples", "hands-on exercises with solutions", "testing worked examples",
+                "debugging guide with common mistakes", "real-world implementation example", "performance examples",
+                "practical design guide", "reference and runnable examples", "best practices with code",
+                "deployment walkthrough", "comparison with examples", "design checklist and examples",
+                "lesson with example project", "from scratch tutorial", "advanced worked example", "example repository",
+                "step by step explanation", "case study", "component examples", "tutorial edge cases",
+                "troubleshooting walkthrough", "annotated examples"
+            };
+            var subjects = new List<string>();
+            var plan = new List<string>();
+            if (broad) subjects.AddRange(webTopics.Concat(WorldDomains));
+            else
+            {
+                foreach (string term in domain.Split(','))
+                {
+                    string topic = term.Trim();
+                    if (topic.Length == 0) continue;
+                    plan.Add(topic);
+                    subjects.Add(topic);
+                    if (Regex.IsMatch(topic, @"website|web development|web design|html|javascript|css", RegexOptions.IgnoreCase))
+                        subjects.AddRange(webTopics);
+                    else
+                        foreach (string focus in new[] { "foundations", "practical projects", "common mistakes", "tools",
+                            "advanced techniques", "case studies", "testing", "reference", "design", "real-world applications",
+                            "beginner exercises", "advanced exercises", "quality", "performance", "troubleshooting",
+                            "professional workflows", "learning resources", "worked problems", "production examples",
+                            "comparisons", "frequently asked questions", "implementation", "planning", "evaluation",
+                            "maintenance", "best practices", "getting started", "patterns", "examples", "principles",
+                            "reliability", "integration", "automation", "documentation", "reusable tools",
+                            "benchmarks", "debugging", "edge cases", "checklists", "tutorial series" })
+                            subjects.Add(topic + " " + focus);
+                }
+            }
+            foreach (string angle in angles)
+                foreach (string subject in subjects) plan.Add(subject + " " + angle);
+            return plan.Distinct(StringComparer.OrdinalIgnoreCase).Take(1000).ToList();
+        }
+
         private static List<string> BuildSeedQueries(string domain, int wave)
         {
             string[] suffixes = new string[]
@@ -1769,37 +1894,208 @@ namespace ACTU
             return list;
         }
 
-        private static List<ResearchFactItem> FetchWebArticlesParallel(string query, int limit)
+        private static bool IsPublicWebUri(Uri url)
         {
-            List<ResearchFactItem> list = new List<ResearchFactItem>();
-            object lLock = new object();
+            if (url == null || (url.Scheme != "http" && url.Scheme != "https") ||
+                !url.IsDefaultPort || !string.IsNullOrEmpty(url.UserInfo)) return false;
             try
             {
-                string html = HttpGet("https://html.duckduckgo.com/html/?q=" + Uri.EscapeDataString(query), 4500);
-                MatchCollection mc = Regex.Matches(html, @"class=""result__a""[^>]*href=""([^""]+)""[^>]*>(.*?)</a>", RegexOptions.Singleline | RegexOptions.IgnoreCase);
-                List<Action> fetches = new List<Action>();
-                foreach (Match m in mc)
+                IPAddress[] ips = Dns.GetHostAddresses(url.DnsSafeHost);
+                foreach (IPAddress ip in ips)
                 {
-                    if (fetches.Count >= limit) break;
-                    string rawHref = WebUtility.HtmlDecode(m.Groups[1].Value);
-                    string url = rawHref.Contains("uddg=") ? Uri.UnescapeDataString(Regex.Match(rawHref, @"uddg=([^&]+)").Groups[1].Value) : (rawHref.StartsWith("//") ? "https:" + rawHref : rawHref);
-                    if (string.IsNullOrEmpty(url) || !url.StartsWith("http")) continue;
-                    string title = ToolsAndMemory.StripHtml(m.Groups[2].Value);
-                    fetches.Add(delegate()
-                    {
-                        try
-                        {
-                            string pageText = ToolsAndMemory.StripHtml(HttpGet(url, 3200));
-                            if (pageText.Length > 2800) pageText = pageText.Substring(0, 2800);
-                            if (pageText.Length > 160) lock (lLock) { list.Add(MakeItem("WEB", query, title, url, pageText)); }
-                        }
-                        catch { }
-                    });
+                    IPAddress address = ip.IsIPv4MappedToIPv6 ? ip.MapToIPv4() : ip;
+                    if (IPAddress.IsLoopback(address) || address.IsIPv6LinkLocal || address.IsIPv6SiteLocal || address.IsIPv6Multicast) return false;
+                    byte[] b = address.GetAddressBytes();
+                    if (b.Length == 4 && (b[0] == 0 || b[0] == 10 || b[0] == 127 || b[0] >= 224 ||
+                        (b[0] == 169 && b[1] == 254) || (b[0] == 172 && b[1] >= 16 && b[1] <= 31) ||
+                        (b[0] == 192 && b[1] == 168) || (b[0] == 100 && b[1] >= 64 && b[1] <= 127))) return false;
+                    if (b.Length == 16 && ((b[0] & 254) == 252 || address.Equals(IPAddress.IPv6Any))) return false;
                 }
-                RunParallelActions(fetches, 4000);
+                return ips.Length > 0;
             }
-            catch { }
-            return list;
+            catch { return false; }
+        }
+
+        private static string ReadWebPage(Uri url, out Uri finalUrl)
+        {
+            finalUrl = url;
+            for (int redirect = 0; redirect <= 3 && !StopRequested; redirect++)
+            {
+                if (!IsPublicWebUri(finalUrl)) return "";
+                HttpWebRequest req = (HttpWebRequest)WebRequest.Create(finalUrl);
+                req.UserAgent = "ACTU Research/5.8.5";
+                req.Accept = "text/html, text/plain, application/xhtml+xml";
+                req.AllowAutoRedirect = false;
+                req.Timeout = 5000;
+                req.ReadWriteTimeout = 4000;
+                req.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate;
+                using (HttpWebResponse response = (HttpWebResponse)req.GetResponse())
+                {
+                    int status = (int)response.StatusCode;
+                    if (status >= 300 && status < 400)
+                    {
+                        Uri next;
+                        if (!Uri.TryCreate(finalUrl, response.Headers["Location"], out next)) return "";
+                        finalUrl = next;
+                        continue;
+                    }
+                    string type = response.ContentType ?? "";
+                    if (type.IndexOf("text/html", StringComparison.OrdinalIgnoreCase) < 0 &&
+                        type.IndexOf("text/plain", StringComparison.OrdinalIgnoreCase) < 0 &&
+                        type.IndexOf("application/xhtml+xml", StringComparison.OrdinalIgnoreCase) < 0) return "";
+                    using (StreamReader reader = new StreamReader(response.GetResponseStream(), Encoding.UTF8))
+                    {
+                        char[] block = new char[8192];
+                        StringBuilder text = new StringBuilder();
+                        Stopwatch timeout = Stopwatch.StartNew();
+                        int count;
+                        while (!StopRequested && timeout.ElapsedMilliseconds < 10000 && text.Length < 768 * 1024 &&
+                            (count = reader.Read(block, 0, block.Length)) > 0) text.Append(block, 0, count);
+                        return type.StartsWith("text/plain", StringComparison.OrdinalIgnoreCase) ? WebUtility.HtmlEncode(text.ToString()) : text.ToString();
+                    }
+                }
+            }
+            return "";
+        }
+
+        private static string ExtractReadablePage(string html)
+        {
+            Match content = Regex.Match(html, @"<(main|article)\b[^>]*>(.*?)</\1\s*>", RegexOptions.IgnoreCase | RegexOptions.Singleline);
+            if (content.Success) html = content.Groups[2].Value;
+            html = Regex.Replace(html, @"<(script|style|nav|footer|header|aside|svg|noscript)\b[^>]*>.*?</\1\s*>",
+                "", RegexOptions.IgnoreCase | RegexOptions.Singleline);
+            html = Regex.Replace(html, @"</(p|li|h[1-6]|pre|section|div|tr)>|<br\s*/?>", "\n", RegexOptions.IgnoreCase);
+            html = WebUtility.HtmlDecode(Regex.Replace(html, @"<[^>]+>", ""));
+            return Regex.Replace(html, @"\n[ \t]*\n(?:[ \t]*\n)+", "\n\n").Trim();
+        }
+
+        private static List<ResearchFactItem> FetchWebArticlesParallel(string query, int limit)
+        {
+            List<ResearchFactItem> result = new List<ResearchFactItem>();
+            Dictionary<string, string> links = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            Uri direct;
+            if (Uri.TryCreate(query, UriKind.Absolute, out direct) && (direct.Scheme == "https" || direct.Scheme == "http"))
+                links[query] = direct.Host;
+            if (links.Count == 0 && !StopRequested && SearchSlots.Wait(3000))
+            {
+                try
+                {
+                    string html = HttpGet("https://html.duckduckgo.com/html/?q=" + Uri.EscapeDataString(query), 5500);
+                    foreach (Match match in Regex.Matches(html, @"<a\b([^>]+)>(.*?)</a>", RegexOptions.Singleline | RegexOptions.IgnoreCase))
+                    {
+                        string attrs = match.Groups[1].Value;
+                        if (!Regex.IsMatch(attrs, @"\bresult__a\b")) continue;
+                        string url = WebUtility.HtmlDecode(Regex.Match(attrs, @"\bhref\s*=\s*[""']([^""']+)[""']", RegexOptions.IgnoreCase).Groups[1].Value);
+                        Match redirect = Regex.Match(url, @"[?&]uddg=([^&]+)");
+                        if (redirect.Success) url = Uri.UnescapeDataString(redirect.Groups[1].Value);
+                        if (url.StartsWith("//")) url = "https:" + url;
+                        Uri parsed;
+                        if (Uri.TryCreate(url, UriKind.Absolute, out parsed) && (parsed.Scheme == "http" || parsed.Scheme == "https"))
+                            links[new UriBuilder(parsed) { Fragment = "" }.Uri.AbsoluteUri] = ToolsAndMemory.StripHtml(match.Groups[2].Value);
+                        if (links.Count >= limit) break;
+                    }
+                }
+                catch (WebException) { }
+                finally { SearchSlots.Release(); }
+            }
+
+            // Keep discovering documentation when the public search endpoint rate-limits requests.
+            if (links.Count == 0 && Regex.IsMatch(query, @"website|web development|web design|html|javascript|css", RegexOptions.IgnoreCase))
+            {
+                links["https://developer.mozilla.org/en-US/docs/Learn_web_development/Getting_started/Your_first_website"] = "Your first website";
+                links["https://developer.mozilla.org/en-US/docs/Learn_web_development/Core/Structuring_content"] = "Structuring web content";
+                links["https://developer.mozilla.org/en-US/docs/Learn_web_development/Core/Styling_basics"] = "CSS styling basics";
+            }
+            if (links.Count == 0 && !StopRequested && SearchSlots.Wait(3000))
+            {
+                try
+                {
+                    string json = HttpGet("https://en.wikipedia.org/w/api.php?action=opensearch&limit=" + limit +
+                        "&namespace=0&format=json&search=" + Uri.EscapeDataString(query), 5000);
+                    IList items = new JavaScriptSerializer().DeserializeObject(json) as IList;
+                    if (items != null && items.Count == 4)
+                    {
+                        IList titles = items[1] as IList, urls = items[3] as IList;
+                        if (titles != null && urls != null)
+                            for (int i = 0; i < Math.Min(titles.Count, urls.Count); i++)
+                                links[urls[i].ToString()] = titles[i].ToString();
+                    }
+                }
+                catch { }
+                finally { SearchSlots.Release(); }
+            }
+
+            var pending = new Queue<KeyValuePair<string, string>>(links);
+            int relatedPages = 0;
+            while (pending.Count > 0)
+            {
+                KeyValuePair<string, string> link = pending.Dequeue();
+                if (StopRequested) break;
+                Uri uri = new Uri(link.Key);
+                lock (WebLookupLock)
+                {
+                    if (SeenWebPages.Count >= 100000) SeenWebPages.Clear();
+                    if (!SeenWebPages.Add(uri.AbsoluteUri)) continue;
+                }
+                SemaphoreSlim hostSlot = HostSlots[(uri.Host.GetHashCode() & int.MaxValue) % HostSlots.Length];
+                if (!hostSlot.Wait(6000)) continue;
+                try
+                {
+                    if (!PageSlots.Wait(4000)) continue;
+                    try
+                    {
+                        Uri final;
+                        string html = ReadWebPage(uri, out final);
+                        if (limit >= 10 && relatedPages < 4 && (final.Host == "developer.mozilla.org" || !string.IsNullOrEmpty(TargetSeedUrls)))
+                        {
+                            Match article = Regex.Match(html, @"<(main|article)\b[^>]*>(.*?)</\1\s*>",
+                                RegexOptions.IgnoreCase | RegexOptions.Singleline);
+                            if (article.Success)
+                                foreach (Match tag in Regex.Matches(article.Groups[2].Value, @"<a\b[^>]*href\s*=\s*[""']([^""']+)[""'][^>]*>(.*?)</a>",
+                                    RegexOptions.IgnoreCase | RegexOptions.Singleline))
+                                {
+                                    if (relatedPages >= 4) break;
+                                    string href = WebUtility.HtmlDecode(tag.Groups[1].Value);
+                                    Uri child;
+                                    if (!Uri.TryCreate(final, href, out child) || child.Host != final.Host ||
+                                        child.Scheme != final.Scheme || !string.IsNullOrEmpty(child.Query) ||
+                                        child.AbsolutePath.Equals(final.AbsolutePath, StringComparison.OrdinalIgnoreCase)) continue;
+                                    string address = new UriBuilder(child) { Fragment = "" }.Uri.AbsoluteUri;
+                                    if (links.ContainsKey(address)) continue;
+                                    string caption = ToolsAndMemory.StripHtml(tag.Groups[2].Value);
+                                    if (string.IsNullOrWhiteSpace(caption)) continue;
+                                    links[address] = caption;
+                                    pending.Enqueue(new KeyValuePair<string, string>(address, caption));
+                                    relatedPages++;
+                                }
+                        }
+                        string title = ToolsAndMemory.StripHtml(Regex.Match(html, @"<title\b[^>]*>(.*?)</title>",
+                            RegexOptions.IgnoreCase | RegexOptions.Singleline).Groups[1].Value);
+                        if (string.IsNullOrWhiteSpace(title)) title = string.IsNullOrWhiteSpace(link.Value) ? final.Host : link.Value;
+                        if (title.Length > 180) title = title.Substring(0, 180);
+                        string page = ExtractReadablePage(html);
+                        int next = 0, part = 1;
+                        while (next < page.Length && part <= 24 && !StopRequested)
+                        {
+                            int end = Math.Min(page.Length, next + 3600);
+                            if (end < page.Length)
+                            {
+                                int line = page.LastIndexOf('\n', end, end - next);
+                                if (line > next + 1800) end = line;
+                            }
+                            string passage = page.Substring(next, end - next).Trim();
+                            if (passage.Length >= 160)
+                                result.Add(MakeItem("WEB", query, title + " (part " + part + ")", final.AbsoluteUri + "#actu-part-" + next, passage));
+                            next = end;
+                            part++;
+                        }
+                    }
+                    catch (WebException) { lock (WebLookupLock) { SeenWebPages.Remove(uri.AbsoluteUri); } }
+                    finally { PageSlots.Release(); }
+                }
+                finally { hostSlot.Release(); }
+            }
+            return result;
         }
 
         private static List<ResearchFactItem> FetchGitHubReadmesParallel(string query, int limit)

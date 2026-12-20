@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Millisecond BM25 Full-Text Search over ACTU's knowledge\knowledge_fts.db."""
+"""Millisecond BM25 Full-Text Search over ACTU's knowledge FTS5 index."""
 import argparse
 import os
 import re
@@ -16,7 +16,10 @@ def main():
     if not os.path.exists(args.db):
         sys.exit(0)
 
-    tokens = [w for w in re.split(r"[^a-zA-Z0-9_]+", args.query) if len(w) >= 3]
+    stopwords = {"how", "what", "why", "who", "when", "can", "could", "should", "the", "and",
+                 "does", "for", "about", "please", "help", "with", "from", "that", "this"}
+    tokens = list(dict.fromkeys(w for w in re.split(r"[^a-zA-Z0-9_]+", args.query.lower())
+                               if (len(w) >= 3 or w == "js") and w not in stopwords))
     if not tokens:
         sys.exit(0)
     fts_q = " OR ".join(f'"{t}"' for t in tokens[:8])
@@ -29,7 +32,7 @@ def main():
         )
         for title, source, url, content in cur.fetchall():
             print(f"[{source}] {title} ({url})")
-            print(content[:650].strip())
+            print(content[:1200].strip())
             print("---")
     except Exception:
         pass

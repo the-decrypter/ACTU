@@ -28,6 +28,7 @@ def check_environment(mode, require_bitsandbytes=False):
     import torch
 
     if mode == "scratch":
+        import tokenizers
         return
 
     requirements = Path(__file__).with_name("requirements.txt").read_text(encoding="utf-8").splitlines()
@@ -220,8 +221,7 @@ def detect_lora_target_modules(model, mode):
     return sorted(found) if found else ["q_proj", "k_proj", "v_proj", "o_proj"]
 
 
-def load_jsonl(path):
-    rows = []
+def iter_jsonl(path):
     with open(path, "r", encoding="utf-8-sig") as f:
         for line in f:
             line = line.strip()
@@ -229,11 +229,14 @@ def load_jsonl(path):
                 continue
             try:
                 obj = json.loads(line)
-                if "instruction" in obj and "output" in obj:
-                    rows.append(obj)
+                if isinstance(obj, dict) and "instruction" in obj and "output" in obj:
+                    yield obj
             except Exception:
                 continue
-    return rows
+
+
+def load_jsonl(path):
+    return list(iter_jsonl(path))
 
 
 def ensure_llama_cpp_converters():
@@ -584,83 +587,67 @@ def export_adapter(args, peft_dir, total_steps, loss, backend):
 
 def run_scratch_baby_gpt(args):
     import torch
-    import torch.nn as nn
-    import torch.nn.functional as F
+    from scratch_model import ScratchStudent, answer_loss, build_tokenizer, training_example
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
     if device == "cuda":
-        torch.backends.cuda.matmul.allow_tf32 = True
-        torch.backends.cudnn.allow_tf32 = True
-    print(f"[SCRATCH GPT] Training random-init Transformer on {device}...", flush=True)
+        torch.set_float32_matmul_precision("high")
+    from itertools import chain, islice
 
-    rows = load_jsonl(args.dataset)
-    if len(rows) > 2000:
-        rows = rows[:40] + random.sample(rows[40:], 1960)
-    corpus = "\n\n".join(f"User: {r['instruction']}\n{args.agent_name}: {r['output']}" for r in rows)
-    if len(corpus) < 200:
-        corpus = (corpus + "\n") * 20
-
-    chars = sorted(list(set(corpus)))
-    vocab_size = len(chars)
-    stoi = {ch: i for i, ch in enumerate(chars)}
-    itos = {i: ch for i, ch in enumerate(chars)}
-    data = torch.tensor([stoi[c] for c in corpus], dtype=torch.long)
-
-    block_size, n_embd, n_head, n_layer = 128, 192, 6, 4
-
-    class BabyGPT(nn.Module):
-        def __init__(self):
-            super().__init__()
-            self.tok_emb = nn.Embedding(vocab_size, n_embd)
-            self.pos_emb = nn.Embedding(block_size, n_embd)
-            enc_layer = nn.TransformerEncoderLayer(
-                d_model=n_embd, nhead=n_head, dim_feedforward=n_embd * 4,
-                dropout=0.1, batch_first=True, norm_first=True
-            )
-            self.blocks = nn.TransformerEncoder(enc_layer, num_layers=n_layer)
-            self.ln_f = nn.LayerNorm(n_embd)
-            self.head = nn.Linear(n_embd, vocab_size)
-
-        def forward(self, idx, targets=None):
-            B, T = idx.shape
-            pos = torch.arange(0, T, device=idx.device)
-            x = self.tok_emb(idx) + self.pos_emb(pos)
-            mask = nn.Transformer.generate_square_subsequent_mask(T, device=idx.device)
-            x = self.blocks(x, mask=mask)
-            logits = self.head(self.ln_f(x))
-            loss = F.cross_entropy(logits.view(-1, vocab_size), targets.view(-1)) if targets is not None else None
-            return logits, loss
-
-    model = BabyGPT().to(device)
-    total_params = sum(p.numel() for p in model.parameters())
-    opt = torch.optim.AdamW(model.parameters(), lr=3e-3)
-    steps = max(100, args.max_steps if args.max_steps > 0 else 400)
-    batch_size = 16
-    start_t = time.time()
-
+    rows = {}
+    extra = iter_jsonl(args.research_dataset) if args.research_dataset and Path(args.research_dataset).is_file() else ()
+    for row in islice(chain(iter_jsonl(args.dataset), extra), 20000):
+        question, answer = row["instruction"], row["output"]
+        if isinstance(question, str) and isinstance(answer, str) and len(question.strip()) >= 8 and len(answer.strip()) >= 32:
+            rows.setdefault(question.strip().casefold(), (question.strip(), answer.strip()))
+    if len(rows) < 256:
+        raise RuntimeError(
+            f"Random-weight training needs at least 256 distinct, usable examples; found {len(rows)}. "
+            "Gather more verified knowledge in 02 and include it in training, or import a larger JSONL."
+        )
+    pairs = list(rows.values())
+    rng = random.Random(58)
+    rng.shuffle(pairs)
+    pairs = pairs[:10000]
+    heldout = min(64, max(16, len(pairs) // 20))
+    tokenizer = build_tokenizer(pairs[heldout:])
+    config = {"vocab": tokenizer.get_vocab_size(), "context": 384}
+    model = ScratchStudent(**config).to(device)
+    examples = [training_example(tokenizer, q, a, config["context"]) for q, a in pairs]
+    validation, training = examples[:heldout], examples[heldout:]
+    steps = max(1200, args.max_steps)
+    opt = torch.optim.AdamW(model.parameters(), lr=0.0006)
+    schedule = torch.optim.lr_scheduler.CosineAnnealingLR(opt, steps, eta_min=0.00006)
+    best = float("inf")
+    outfile = Path(args.output_dir) / f"{args.agent_name}-scratch.pt"
+    start = time.time()
     for step in range(1, steps + 1):
-        ix = torch.randint(0, max(1, len(data) - block_size - 1), (batch_size,))
-        x = torch.stack([data[i:i + block_size] for i in ix]).to(device)
-        y = torch.stack([data[i + 1:i + 1 + block_size] for i in ix]).to(device)
-        _, loss = model(x, y)
-        opt.zero_grad()
+        model.train()
+        opt.zero_grad(set_to_none=True)
+        loss = answer_loss(model, rng.sample(training, 8 if device == "cuda" else 4), device)
+        if not torch.isfinite(loss):
+            raise RuntimeError("Random-weight training diverged before completion.")
         loss.backward()
+        torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
         opt.step()
-        if step == 1 or step % 10 == 0 or step == steps:
-            el = time.time() - start_t
-            eta = (el / step) * (steps - step)
-            emit("TRAINING_SCRATCH", step, steps, float(loss.item()), eta,
-                 f"Scratch Step {step}/{steps} | Loss {loss.item():.4f} | Params {total_params:,}")
-
-    ckpt = {
-        "state_dict": model.state_dict(), "stoi": stoi, "itos": itos,
-        "block_size": block_size, "n_embd": n_embd, "n_head": n_head, "n_layer": n_layer,
-        "agent_name": args.agent_name,
-    }
-    out_pt = os.path.join(args.output_dir, f"{args.agent_name}-scratch.pt")
-    torch.save(ckpt, out_pt)
-    emit("DONE", steps, steps, 0.0, 0, f"FROM-SCRATCH TRANSFORMER SAVED: {out_pt}")
-    print(f"SCRATCH_PT_OUTPUT={out_pt}", flush=True)
+        schedule.step()
+        if step == 1 or step % 20 == 0:
+            eta = (time.time() - start) / step * (steps - step)
+            emit("TRAINING_SCRATCH", step, steps, loss.item(), eta, f"Scratch step {step}/{steps} | loss {loss.item():.3f}")
+        if step % 100 == 0 or step == steps:
+            model.eval()
+            with torch.no_grad():
+                score = sum(answer_loss(model, validation[i:i + 4], device).item()
+                            for i in range(0, len(validation), 4)) / ((len(validation) + 3) // 4)
+            print(f"[SCRATCH] Held-out answer loss: {score:.3f}", flush=True)
+            if score < best:
+                best = score
+                staging = outfile.with_suffix(".tmp")
+                torch.save({"format": "actu-bpe-v1", "config": config, "tokenizer": tokenizer.to_str(),
+                            "state_dict": model.state_dict(), "validation_loss": best}, staging)
+                staging.replace(outfile)
+    emit("DONE", steps, steps, best, 0, "Random-weight student saved at the best held-out checkpoint.")
+    print(f"SCRATCH_PT_OUTPUT={outfile}", flush=True)
 
 
 def main():
@@ -677,6 +664,7 @@ def main():
     p.add_argument("--agent-name")
     p.add_argument("--base-model-id", default="Qwen/Qwen2.5-1.5B-Instruct")
     p.add_argument("--dataset")
+    p.add_argument("--research-dataset")
     p.add_argument("--output-dir")
     p.add_argument("--system-prompt", default="You are a custom local AI.")
     p.add_argument("--epochs", type=int, default=3)
