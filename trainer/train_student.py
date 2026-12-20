@@ -9,6 +9,7 @@ import os
 import random
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 import time
 import urllib.request
 
@@ -92,11 +93,23 @@ def load_student_metadata(model_id):
             config, tokenizer = load_metadata_files(folder)
         except (OSError, ValueError) as error:
             print(f"[TRAINER] Refreshing invalid student metadata ({error})...", flush=True)
-            folder = Path(snapshot_download(
-                model_id, revision=folder.name, allow_patterns=files,
-                cache_dir=cache_dir, force_download=True,
-            ))
-            config, tokenizer = load_metadata_files(folder)
+            # On Windows without symlinks, force_download can fetch a new blob
+            # while leaving the corrupt file in the snapshot directory.
+            with TemporaryDirectory(dir=cache_dir) as temp_dir:
+                staging = Path(snapshot_download(
+                    model_id, revision=folder.name, allow_patterns=files,
+                    local_dir=temp_dir, force_download=True,
+                ))
+                config, tokenizer = load_metadata_files(staging)
+                for source in staging.rglob("*"):
+                    relative = source.relative_to(staging)
+                    if source.is_file() and relative.parts[0] != ".cache":
+                        dest = folder / relative
+                        dest.parent.mkdir(parents=True, exist_ok=True)
+                        source.replace(dest)
+                # Transformers records the model path in the loaded objects.
+                # Keep it pointed at the persistent snapshot before returning.
+                config, tokenizer = load_metadata_files(folder)
     except (OSError, ValueError) as error:
         raise RuntimeError(f"Could not load student configuration and tokenizer for {model_id}: {error}") from error
     return config, tokenizer, folder.name
