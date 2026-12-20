@@ -171,11 +171,11 @@ def prepare_student_model(model_id):
     if not any(item.rfilename.endswith(".safetensors") for item in files):
         raise ValueError(f"{model_id} has no supported safetensors checkpoint.")
 
-    def download(names):
+    def download(names, force=False):
         if names:
             snapshot_download(
                 model_id, revision=info.sha, local_dir=folder, allow_patterns=names,
-                cache_dir=trainer_cache_dir() / "hub-downloads", force_download=True,
+                cache_dir=trainer_cache_dir() / "hub-downloads", force_download=force,
             )
 
     missing = []
@@ -192,7 +192,7 @@ def prepare_student_model(model_id):
         load_metadata_files(folder)
     except (OSError, ValueError, SafetensorError) as error:
         print(f"[TRAINER] Replacing unreadable local student files ({error}).", flush=True)
-        download([item.rfilename for item in files if item.rfilename not in missing])
+        download([item.rfilename for item in files if item.rfilename not in missing], force=True)
         validate_weights(folder)
         load_metadata_files(folder)
     if not all(has_regular_file(folder / item.rfilename, item.size) for item in files):

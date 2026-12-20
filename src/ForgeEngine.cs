@@ -555,8 +555,9 @@ namespace ACTU
                     preflightExit = HardwareEngine.RunProcessStreamingCancellable(GetTrainerPythonExe(),
                         "\"" + trainScript + "\" --preflight --base-model-id \"" + spec.StudentHfRepoId + "\"" +
                         (expectCuda ? " --probe --expect-cuda" : "") + tuningArgs,
-                        delegate(string line)
+                        delegate(string rawLine)
                         {
+                            string line = rawLine.Trim();
                             if (line.StartsWith("ACTU_PREPARED_MODEL=")) preparedModel = line.Substring("ACTU_PREPARED_MODEL=".Length);
                             else if (line.StartsWith("ACTU_BACKEND=")) backend = line.Substring("ACTU_BACKEND=".Length);
                             else if (!line.StartsWith("LORA_GGUF_OUTPUT=")) setupLog(line);
