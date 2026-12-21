@@ -699,7 +699,7 @@ namespace ACTU
             th.IsBackground = true; th.Start();
         }
 
-        public static void StartPublicDataset(string outputArg, string args, bool needsArrow, bool bulk = false)
+        public static void StartPublicDataset(string outputPath, string args, bool needsArrow, bool bulk = false, Action completed = null)
         {
             if (IsRunning) return;
             IsRunning = true;
@@ -727,8 +727,18 @@ namespace ACTU
                     if (!StopRequested)
                     {
                         int result = HardwareEngine.RunProcessStreamingCancellable(python,
-                            "\"" + script + "\" --output " + outputArg + args, log, started);
-                        if (result != 0 && !StopRequested) CurrentActivity = "Public dataset import failed. " + CurrentActivity;
+                            "\"" + script + "\" --output " + MainWindow.QuoteProcessArgument(outputPath) + args, log, started);
+                        if (!StopRequested && result == 0)
+                        {
+                            string summary = CurrentActivity;
+                            string indexer = Path.Combine(ForgeEngine.TrainerDir, "fts_query.py");
+                            CurrentActivity = "Saved training pairs. Preparing the Workbench search index...";
+                            HardwareEngine.RunProcessStreamingCancellable(python, MainWindow.QuoteProcessArgument(indexer) +
+                                " --index-public " + MainWindow.QuoteProcessArgument(outputPath), delegate { }, started);
+                            CurrentActivity = summary + " Saved to " + outputPath;
+                            if (!StopRequested && completed != null) completed();
+                        }
+                        else if (!StopRequested) CurrentActivity = "Public dataset import failed. " + CurrentActivity;
                     }
                 }
                 catch (Exception ex) { CurrentActivity = "Public dataset import failed. " + ex.Message; }

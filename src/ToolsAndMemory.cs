@@ -430,26 +430,39 @@ namespace ACTU
             return added;
         }
 
-        public static string QueryIndexedKnowledge(string query, int maxChars)
+        public static bool IsIndexedCollection(string collection)
         {
-            string ftsDb = Path.Combine(KnowledgeDir, "knowledge_fts.db");
-            string ftsPy = Path.Combine(ForgeEngine.TrainerDir, "fts_query.py");
-            if (!File.Exists(ftsDb) || !File.Exists(ftsPy)) return "";
+            return collection == "Scraped" || collection == "(All FTS5)";
+        }
+
+        public static string QueryIndexedKnowledge(string query, int maxChars, bool includeVerified = true, string publicPack = null)
+        {
+            string db = includeVerified ? Path.Combine(KnowledgeDir, "knowledge_fts.db") : "";
+            string script = Path.Combine(ForgeEngine.TrainerDir, "fts_query.py");
+            string args = "";
+            if (publicPack != null)
+            {
+                string[] packs = publicPack == "all" ? new[] { "", "wikipedia", "code-bulk", "image-guides" } : new[] { publicPack };
+                foreach (string pack in packs)
+                {
+                    string path = ResearchEngine.PublicPackPath(pack);
+                    if (File.Exists(path)) args += " --public-pack " + MainWindow.QuoteProcessArgument(path);
+                }
+            }
+            if ((!File.Exists(db) && args.Length == 0) || !File.Exists(script)) return "";
             string py = ResearchEngine.FindAnyPythonExe();
             if (string.IsNullOrEmpty(py)) return "";
-            string result = HardwareEngine.RunProcessCapture(py, "\"" + ftsPy + "\" --db \"" + ftsDb +
-                "\" --query \"" + query.Replace("\"", " ").TrimEnd('\\') + "\" --limit 4", 7500).Trim();
-            if (!result.StartsWith("[", StringComparison.Ordinal)) return "";
+            string result = HardwareEngine.RunProcessCapture(py, "-X utf8 " + MainWindow.QuoteProcessArgument(script) +
+                (File.Exists(db) ? " --db " + MainWindow.QuoteProcessArgument(db) : "") +
+                args + " --query=" + MainWindow.QuoteProcessArgument(query) + " --limit 4", 20000, Encoding.UTF8).Trim();
+            if (!result.StartsWith("[1]", StringComparison.Ordinal)) return "";
             return result.Length > maxChars ? result.Substring(0, maxChars) : result;
         }
 
         public static string QueryKnowledge(string colName, string query, int maxChars)
         {
-            if (string.IsNullOrEmpty(colName) || colName == "Scraped" || colName == "(All FTS5)")
-            {
-                string indexed = QueryIndexedKnowledge(query, maxChars);
-                if (!string.IsNullOrEmpty(indexed)) return indexed;
-            }
+            if (string.IsNullOrEmpty(colName) || IsIndexedCollection(colName))
+                return QueryIndexedKnowledge(query, maxChars);
 
             string colDir = string.IsNullOrEmpty(colName) ? KnowledgeDir : Path.Combine(KnowledgeDir, Sanitize(colName));
             if (!Directory.Exists(colDir)) return "";

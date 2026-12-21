@@ -174,3 +174,9 @@ Hardware. Closing the main window stops polling and exits the app.
 Sources: [Wikipedia](https://huggingface.co/datasets/wikimedia/wikipedia),
 [CodeParrot](https://huggingface.co/datasets/codeparrot/github-code-clean),
 and the [Diffusers documentation](https://huggingface.co/docs/diffusers).
+
+### Using saved knowledge in Workbench
+
+Workbench searches verified scraper passages and the public collection enabled for the selected model. It checks the question's main terms in the passage, skips weak matches, and supplies numbered excerpts to chat models as evidence. ACTU Native scratch chat displays matching excerpts directly.
+
+In **02 Knowledge Scraper**, select **Public training datasets (no login)** and choose a source. Imports save directly to the knowledge folder as training pairs and select the collection in the Trainer. Web verification controls are available in the web crawler modes. Workbench searches the first 25,000 pairs within the first 64 MiB of each public collection. The full saved collection is available to the Trainer, subject to its configured limits.
