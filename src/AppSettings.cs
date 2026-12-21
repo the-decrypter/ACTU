@@ -9,9 +9,33 @@ namespace ACTU
     {
         public bool CheckForUpdatesAtLaunch = true;
         public int PublicDatasetLimit = 25000;
+        public string PublicDatasetPairBudget = "";
         public bool DefaultNativeTraining = false;
         public bool KeepNativeModelWarm = true;
         private static readonly string SettingsPath = Path.Combine(LlamaEngine.AppDataDir, "app_settings.json");
+
+        public string GetPublicPairBudget()
+        {
+            return string.IsNullOrEmpty(PublicDatasetPairBudget)
+                ? Math.Max(1, PublicDatasetLimit).ToString(System.Globalization.CultureInfo.InvariantCulture)
+                : PublicDatasetPairBudget;
+        }
+
+        internal static bool TryPublicPairBudget(string value, out string normalized)
+        {
+            normalized = "";
+            string text = (value ?? "").Trim();
+            if (string.Equals(text, "unlimited", StringComparison.OrdinalIgnoreCase))
+            {
+                normalized = "Unlimited";
+                return true;
+            }
+            if (text.Length == 0 || text.Length > 256) return false;
+            foreach (char digit in text)
+                if (digit < '0' || digit > '9') return false;
+            normalized = text.TrimStart('0');
+            return normalized.Length > 0;
+        }
 
         public static AppSettings Load()
         {

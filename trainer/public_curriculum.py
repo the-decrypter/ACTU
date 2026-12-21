@@ -81,7 +81,7 @@ def collect(output, mode, topics, limit, languages=""):
                         existing += 1
             for batch in zip_longest(*streams):
                 for row in batch:
-                    if row is None or sum(saved.values()) >= limit:
+                    if row is None or (limit and sum(saved.values()) >= limit):
                         continue
                     question, answer, src, category, language, reference = row
                     if not question or not answer or (language and not selected_languages and language_counts[language] >= 450):
@@ -105,7 +105,7 @@ def collect(output, mode, topics, limit, languages=""):
                     saved[src] += 1
                     if sum(saved.values()) % 2000 == 0:
                         print(f"Collected {sum(saved.values()):,} public training examples.", flush=True)
-                if sum(saved.values()) >= limit:
+                if limit and sum(saved.values()) >= limit:
                     break
         if not saved:
             raise RuntimeError("No new public examples matched. Existing pairs were kept. Try a broader filter.")
@@ -124,8 +124,8 @@ def main():
     parser.add_argument("--languages", default="")
     parser.add_argument("--limit", type=int, default=25000)
     args = parser.parse_args()
-    if not 1 <= args.limit <= 35000:
-        parser.error("Enter a dataset limit between 1 and 35,000.")
+    if args.limit < 0:
+        parser.error("Use a positive pair limit or 0 for unlimited.")
     totals, language_counts, total = collect(args.output, args.mode, args.topics, args.limit, args.languages)
     breakdown = ", ".join(f"{src.split('/')[-1]}: {count:,}" for src, count in totals.items())
     language_summary = f" Explicit language labels: {len(language_counts):,}." if language_counts else ""

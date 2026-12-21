@@ -1343,15 +1343,15 @@ namespace ACTU
                 bool bulk = publicMix.SelectedIndex >= 4;
                 maxBulkMiB.IsEnabled = bulk;
                 bulkNote.Visibility = bulk ? Visibility.Visible : Visibility.Collapsed;
-                rPublicDatasetLimit.Text = bulk ? "5000000" : UserSettings.PublicDatasetLimit.ToString();
+                rPublicDatasetLimit.Text = bulk ? "Unlimited" : UserSettings.GetPublicPairBudget();
                 if (rsScraped != null) RefreshResearchFeedUi(false);
             };
             TextBlock publicStatus = new TextBlock { TextWrapping = TextWrapping.Wrap };
-            rPublicDatasetLimit = new TextBox { Text = Math.Max(1, Math.Min(35000, UserSettings.PublicDatasetLimit)).ToString() };
+            rPublicDatasetLimit = new TextBox { Text = UserSettings.GetPublicPairBudget(), MaxLength = 256 };
             publicFields.Children.Add(WpfTheme.Field("Dataset mix", publicMix));
             publicFields.Children.Add(WpfTheme.Field("Topic filter (comma-separated, blank for variety)", publicTopics));
             publicFields.Children.Add(WpfTheme.Field("Rosetta languages (optional comma-separated names)", publicLanguages));
-            publicFields.Children.Add(WpfTheme.Field("Maximum new pairs", rPublicDatasetLimit));
+            publicFields.Children.Add(WpfTheme.Field("Maximum new pairs (number or Unlimited)", rPublicDatasetLimit));
             maxBulkMiB.IsEnabled = false;
             bulkNote.Visibility = Visibility.Collapsed;
             publicFields.Children.Add(WpfTheme.Field("Bulk collection size cap (MiB)", maxBulkMiB));
@@ -1381,10 +1381,11 @@ namespace ACTU
                         return;
                     }
                     bool bulk = publicMix.SelectedIndex >= 4;
-                    int maximum, size = 0;
-                    if (!int.TryParse(rPublicDatasetLimit.Text, out maximum) || maximum < 1 || maximum > (bulk ? 5000000 : 35000))
+                    string maximum;
+                    int size = 0;
+                    if (!AppSettings.TryPublicPairBudget(rPublicDatasetLimit.Text, out maximum))
                     {
-                        MessageBox.Show(bulk ? "Enter up to 5,000,000 new examples." : "Enter up to 35,000 new examples.");
+                        MessageBox.Show("Enter Unlimited or a positive number with up to 256 digits.");
                         return;
                     }
                     if (bulk && (!int.TryParse(maxBulkMiB.Text, out size) || size < 1 || size > 102400))
@@ -1394,7 +1395,7 @@ namespace ACTU
                     }
                     string mix = new[] { "mixed", "coding", "general", "languages", "wikipedia", "code-bulk", "image-guides" }[Math.Max(0, publicMix.SelectedIndex)];
                     string args = " --mode " + mix + " --topics=" + QuoteProcessArgument(publicTopics.Text)
-                        + " --languages=" + QuoteProcessArgument(publicLanguages.Text) + " --limit " + maximum
+                        + " --languages=" + QuoteProcessArgument(publicLanguages.Text) + " --limit " + (maximum == "Unlimited" ? "0" : maximum)
                         + (bulk ? " --max-mib " + size : "");
                     WasResearching = true;
                     ResearchEngine.StartPublicDataset(QuoteProcessArgument(ResearchEngine.PublicPackPath(mix)), args,

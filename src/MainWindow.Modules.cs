@@ -1040,24 +1040,24 @@ namespace ACTU
             CheckBox launchCheck = new CheckBox { Content = "Check for updates on launch", IsChecked = UserSettings.CheckForUpdatesAtLaunch };
             CheckBox defaultNative = new CheckBox { Content = "Open Train New AI in ACTU Native mode", IsChecked = UserSettings.DefaultNativeTraining };
             CheckBox warmNative = new CheckBox { Content = "Keep the selected Native model warm in Workbench", IsChecked = UserSettings.KeepNativeModelWarm };
-            TextBox datasetDefault = new TextBox { Text = UserSettings.PublicDatasetLimit.ToString() };
+            TextBox datasetDefault = new TextBox { Text = UserSettings.GetPublicPairBudget(), MaxLength = 256 };
             Button saveSettings = WpfTheme.Btn("Save settings", null);
             saveSettings.Click += delegate
             {
-                int limit;
-                if (!int.TryParse(datasetDefault.Text, out limit) || limit < 1 || limit > 35000)
+                string limit;
+                if (!AppSettings.TryPublicPairBudget(datasetDefault.Text, out limit))
                 {
-                    MessageBox.Show("Choose a default public dataset limit between 1 and 35,000.");
+                    MessageBox.Show("Enter Unlimited or a positive number with up to 256 digits.");
                     return;
                 }
                 UserSettings.CheckForUpdatesAtLaunch = launchCheck.IsChecked == true;
-                UserSettings.PublicDatasetLimit = limit;
+                UserSettings.PublicDatasetPairBudget = limit;
                 UserSettings.DefaultNativeTraining = defaultNative.IsChecked == true;
                 UserSettings.KeepNativeModelWarm = warmNative.IsChecked == true;
                 try
                 {
                     UserSettings.Save();
-                    rPublicDatasetLimit.Text = limit.ToString();
+                    rPublicDatasetLimit.Text = limit;
                     cNativeRuntime.SelectedIndex = UserSettings.KeepNativeModelWarm ? 0 : 1;
                     upLogBox.AppendText("Settings saved.\r\n");
                 }

@@ -1,5 +1,6 @@
 """Stream public sources into an ACTU curriculum with a hard output cap."""
 import argparse
+from contextlib import closing
 import hashlib
 import json
 from pathlib import Path
@@ -98,7 +99,7 @@ def collect(output, mode, max_bytes, max_rows, topics="", selected_languages="")
     terms = [value.strip().casefold() for value in topics.split(",") if value.strip()]
     languages = {value.strip().casefold() for value in selected_languages.split(",") if value.strip()}
     provider = {"wikipedia": wikipedia, "code-bulk": lambda: coding(languages), "image-guides": images}[mode]
-    with sqlite3.connect(str(output) + ".index.sqlite") as db:
+    with closing(sqlite3.connect(str(output) + ".index.sqlite")) as db, db:
         db.execute("CREATE TABLE IF NOT EXISTS seen (key BLOB PRIMARY KEY) WITHOUT ROWID")
         db.execute("CREATE TABLE IF NOT EXISTS state (id INTEGER PRIMARY KEY, offset INTEGER NOT NULL)")
         checkpoint = db.execute("SELECT offset FROM state WHERE id=1").fetchone()
@@ -133,7 +134,7 @@ def collect(output, mode, max_bytes, max_rows, topics="", selected_languages="")
                 if terms and not any(term in (example["instruction"] + "\n" + example["output"]).casefold() for term in terms):
                     continue
                 row = (json.dumps(example, ensure_ascii=False) + "\n").encode("utf-8")
-                if size + len(row) > max_bytes or added >= max_rows:
+                if size + len(row) > max_bytes or (max_rows and added >= max_rows):
                     break
                 result = db.execute("INSERT OR IGNORE INTO seen VALUES (?)", (key_for(example),))
                 if result.rowcount == 0:
@@ -163,8 +164,8 @@ def main():
     parser.add_argument("--limit", type=int, default=5000000)
     parser.add_argument("--max-mib", type=int, default=10240)
     args = parser.parse_args()
-    if not 1 <= args.limit <= 5000000 or not 1 <= args.max_mib <= 102400:
-        parser.error("Use up to 5,000,000 rows and 102,400 MiB.")
+    if args.limit < 0 or not 1 <= args.max_mib <= 102400:
+        parser.error("Use a nonnegative pair limit (0 for unlimited) and 1–102,400 MiB.")
     added, total = collect(args.output, args.mode, args.max_mib * 1024 ** 2, args.limit, args.topics, args.languages)
     print(f"Added {added:,} examples. Collection size: {total / (1024 ** 2):,.1f} MiB.", flush=True)
 
