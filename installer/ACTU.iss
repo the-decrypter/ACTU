@@ -1,8 +1,8 @@
-; ACTU (AI Creation Tool for the User) v6.1.2 -- Official Inno Setup Installer
+; ACTU (AI Creation Tool for the User) v6.1.3 -- Official Inno Setup Installer
 ; Upgrades the installed ACTU files in place.
 
 #define MyAppName "ACTU - AI Creation Tool for the User"
-#define MyAppVersion "6.1.2"
+#define MyAppVersion "6.1.3"
 #define MyAppPublisher "the-decrypter / ACTU"
 #define MyAppExeName "ACTU.exe"
 
@@ -29,6 +29,7 @@ ArchitecturesInstallIn64BitMode=x64compatible
 CloseApplications=yes
 CloseApplicationsFilter=ACTU.exe
 RestartApplications=no
+ChangesAssociations=yes
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
@@ -61,6 +62,19 @@ Source: "..\trainer\research_starter.jsonl"; DestDir: "{app}\trainer"; Flags: ig
 Source: "..\trainer\batch_verify.py"; DestDir: "{app}\trainer"; Flags: ignoreversion
 Source: "bootstrap_deps.ps1"; DestDir: "{app}"; Flags: ignoreversion
 
+[UninstallDelete]
+Type: files; Name: "{app}\actu-install.marker"
+
+[Registry]
+Root: HKCU; Subkey: "Software\Classes\.actufile"; ValueType: string; ValueData: "ACTU.KnowledgeInventory"; Flags: uninsdeletevalue
+Root: HKCU; Subkey: "Software\Classes\ACTU.KnowledgeInventory"; ValueType: string; ValueData: "ACTU Knowledge Inventory"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\ACTU.KnowledgeInventory\DefaultIcon"; ValueType: string; ValueData: "{app}\actu.ico"
+Root: HKCU; Subkey: "Software\Classes\ACTU.KnowledgeInventory\shell\open\command"; ValueType: string; ValueData: """{app}\{#MyAppExeName}"" --open ""%1"""
+Root: HKCU; Subkey: "Software\Classes\.actumodel"; ValueType: string; ValueData: "ACTU.NativeModel"; Flags: uninsdeletevalue
+Root: HKCU; Subkey: "Software\Classes\ACTU.NativeModel"; ValueType: string; ValueData: "ACTU Native Model"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\ACTU.NativeModel\DefaultIcon"; ValueType: string; ValueData: "{app}\actu.ico"
+Root: HKCU; Subkey: "Software\Classes\ACTU.NativeModel\shell\open\command"; ValueType: string; ValueData: """{app}\{#MyAppExeName}"" --open ""%1"""
+
 [Icons]
 Name: "{group}\ACTU (AI Creation Tool for the User)"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\actu.ico"
 Name: "{group}\Uninstall ACTU"; Filename: "{uninstallexe}"
@@ -70,12 +84,43 @@ Name: "{userstartup}\ACTU"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{a
 [Run]
 Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\bootstrap_deps.ps1"" -AppDir ""{app}"" -PinTaskbar 1"; StatusMsg: "Verifying hardware and local AI engine (skipping already installed)..."; Flags: runhidden waituntilterminated; Tasks: autodeps and taskbarpin
 Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\bootstrap_deps.ps1"" -AppDir ""{app}"" -PinTaskbar 0"; StatusMsg: "Verifying hardware and local AI engine (skipping already installed)..."; Flags: runhidden waituntilterminated; Tasks: autodeps and not taskbarpin
-Filename: "{app}\{#MyAppExeName}"; Description: "Launch ACTU v6.1.2"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#MyAppExeName}"; Description: "Launch ACTU v6.1.3"; Flags: nowait postinstall skipifsilent
 
 
 [Code]
-procedure CurStepChanged(CurStep: TSetupStep);
+var
+  KnowledgePage: TInputOptionWizardPage;
+
+procedure InitializeWizard;
 begin
+  KnowledgePage := CreateInputOptionPage(wpSelectTasks, 'Knowledge storage',
+    'Choose whether to keep your existing ACTU knowledge.',
+    'Setup will keep your existing knowledge unless you choose to delete it here.', False, False);
+  KnowledgePage.Add('Delete all existing ACTU knowledge and start with an empty folder');
+  KnowledgePage.Values[0] := False;
+end;
+
+function NextButtonClick(CurPageID: Integer): Boolean;
+begin
+  Result := True;
+  if (CurPageID = KnowledgePage.ID) and KnowledgePage.Values[0] then
+    Result := MsgBox('Permanently delete the ACTU knowledge folders, including scraped pages, public datasets, and verification queues? Models and chats are stored separately.', mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES;
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  ResetExitCode: Integer;
+begin
+  if CurStep = ssPostInstall then
+    SaveStringToFile(ExpandConstant('{app}\actu-install.marker'), '{#MyAppVersion}', False);
+  if (CurStep = ssPostInstall) and not WizardSilent and KnowledgePage.Values[0] then
+  begin
+    if not Exec(ExpandConstant('{app}\{#MyAppExeName}'), '--reset-knowledge', ExpandConstant('{app}'),
+      SW_HIDE, ewWaitUntilTerminated, ResetExitCode) or (ResetExitCode <> 0) then
+      MsgBox('ACTU could not finish clearing the knowledge folders. Close ACTU and check crash.log in your local ACTU app data folder before retrying.', mbError, MB_OK)
+    else
+      ForceDirectories(ExpandConstant('{app}\knowledge\sorted-knowledge'));
+  end;
   if (CurStep = ssPostInstall) and not WizardSilent then
   begin
     if WizardIsTaskSelected('nativeprofile') then

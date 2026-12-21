@@ -907,25 +907,6 @@ namespace ACTU
                     return false;
                 }
 
-                // Merge verified autonomous research pairs AFTER identity & teacher anchors
-                if (spec.IncludeVerifiedResearch)
-                {
-                    List<Dictionary<string, string>> verifiedPairs = ResearchEngine.LoadVerifiedTrainingPairs((long)spec.KnowledgeReadMiB * 1024L * 1024L);
-                    if (verifiedPairs.Count > 0)
-                    {
-                        send("RESEARCH", 57, 0, 1, 0, initialEst.TrainSeconds + initialEst.ConvertSeconds,
-                            "  Merging " + verifiedPairs.Count + " fact-checked Autonomous Research Q&A pairs into training curriculum!");
-                        for (int vi = 0; vi < verifiedPairs.Count; vi++)
-                        {
-                            dataset.Add(new Dictionary<string, string>
-                            {
-                                { "instruction", verifiedPairs[vi]["instruction"] },
-                                { "output", verifiedPairs[vi]["output"] }
-                            });
-                        }
-                    }
-                }
-
                 // Write curriculum.jsonl
                 StringBuilder jsonl = new StringBuilder();
                 for (int i = 0; i < dataset.Count; i++) jsonl.AppendLine(ser.Serialize(dataset[i]));
@@ -956,19 +937,15 @@ namespace ACTU
             pyArgs += " --curriculum-limit " + spec.CurriculumLimit + " --knowledge-max-mib " + spec.KnowledgeReadMiB;
             if (spec.UsePublicCurriculum)
             {
-                string[] selections = spec.PublicKnowledgePack == "all"
-                    ? new[] { "", "wikipedia", "code-bulk", "image-guides" }
-                    : new[] { spec.PublicKnowledgePack };
-                foreach (string selection in selections)
+                foreach (string pack in ResearchEngine.SelectedPublicPacks(spec.PublicKnowledgePack))
                 {
-                    string pack = ResearchEngine.PublicPackPath(selection);
                     if (File.Exists(pack)) pyArgs += " --public-dataset " + MainWindow.QuoteProcessArgument(pack);
                 }
             }
+            if (spec.IncludeVerifiedResearch && File.Exists(ResearchEngine.VerifiedDatasetPath))
+                pyArgs += " --research-dataset " + MainWindow.QuoteProcessArgument(ResearchEngine.VerifiedDatasetPath);
             if (mode == "scratch")
             {
-                if (spec.IncludeVerifiedResearch && savedPairs >= 2)
-                    pyArgs += " --research-dataset \"" + ResearchEngine.VerifiedDatasetPath + "\"";
                 pyArgs += " --scratch-width " + spec.ScratchWidth + " --scratch-layers " + spec.ScratchLayers
                     + " --scratch-context " + spec.ScratchContext + " --scratch-vocab " + spec.ScratchVocab
                     + " --scratch-batch " + spec.ScratchBatch + " --scratch-english-steps " + spec.ScratchEnglishSteps

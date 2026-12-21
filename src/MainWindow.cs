@@ -45,6 +45,9 @@ namespace ACTU
         private DateTime NextCorpusRefreshUtc;
         private bool CorpusRefreshRunning;
         private long LastSavedPairs = -2, LastQueuedDocs = -2, LastPublicPairs = -2;
+        private TextBlock researchTotal;
+        private static readonly string[] DatasetSourceKeys = { "", "coding", "general", "languages", "wikipedia", "code-bulk", "image-guides", "code-alpaca" };
+        private static readonly string[] TrainerPackKeys = { "", "wikipedia", "code-bulk", "image-guides", "all", "coding", "general", "languages", "code-alpaca" };
         protected bool WasTraining = false;
         protected bool WasResearching = false;
 
@@ -796,7 +799,7 @@ namespace ACTU
                 tTopics.Clear();
             };
             custom.Children.Add(teacherOnly);
-            tPublicPack = MakeCombo(new[] { "General and coding mix", "Wikipedia collection", "Bulk coding collection", "Image workflow guides", "All downloaded collections" }, 0);
+            tPublicPack = MakeCombo(new[] { "General and coding collections", "Wikipedia collection", "Bulk coding collection", "Image workflow guides", "All downloaded collections", "CodeAlpaca + Rosetta", "Dolly general English", "Rosetta Code", "CodeAlpaca" }, 0);
             custom.Children.Add(WpfTheme.Field("Downloaded collection to train on", tPublicPack));
             tKnowledgeSize = new TextBox { Text = "256", MaxLength = 8 };
             custom.Children.Add(WpfTheme.Field("Read limit for each extra corpus (MiB)", tKnowledgeSize));
@@ -1079,7 +1082,7 @@ namespace ACTU
                 tMode.SelectedIndex = sp.ActuNativeOnly ? 3 : sp.TrainingMode == "scratch" ? 2 : sp.TrainingMode == "micro_english" ? 1 : 0;
                 tUseTeacher.IsChecked = sp.UseTeacherExamples;
                 tUsePublic.IsChecked = sp.UsePublicCurriculum;
-                tPublicPack.SelectedIndex = sp.PublicKnowledgePack == "wikipedia" ? 1 : sp.PublicKnowledgePack == "code-bulk" ? 2 : sp.PublicKnowledgePack == "image-guides" ? 3 : sp.PublicKnowledgePack == "all" ? 4 : 0;
+                tPublicPack.SelectedIndex = Math.Max(0, Array.IndexOf(TrainerPackKeys, sp.PublicKnowledgePack ?? ""));
                 tNativeTeacherPath.Text = sp.NativeTeacherPath;
                 tKnowledgeSize.Text = sp.KnowledgeReadMiB.ToString(CultureInfo.InvariantCulture);
                 tImportOllama.IsChecked = sp.ImportToOllama;
@@ -1125,7 +1128,7 @@ namespace ACTU
             {
                 sp.UseTeacherExamples = tUseTeacher.IsChecked == true;
                 sp.UsePublicCurriculum = tUsePublic.IsChecked == true;
-                sp.PublicKnowledgePack = new[] { "", "wikipedia", "code-bulk", "image-guides", "all" }[Math.Max(0, tPublicPack.SelectedIndex)];
+                sp.PublicKnowledgePack = TrainerPackKeys[Math.Max(0, tPublicPack.SelectedIndex)];
                 sp.NativeTeacherPath = sp.ActuNativeOnly ? tNativeTeacherPath.Text : "";
                 int knowledgeSize;
                 if (int.TryParse(tKnowledgeSize.Text, out knowledgeSize)) sp.KnowledgeReadMiB = Math.Max(1, Math.Min(102400, knowledgeSize));
@@ -1337,14 +1340,14 @@ namespace ACTU
             int endWebSettings = left.Children.Count;
             Expander publicSettings = new Expander { Header = "Public dataset settings", Visibility = Visibility.Collapsed };
             StackPanel publicFields = new StackPanel();
-            ComboBox publicMix = rPublicMix = MakeCombo(new[] { "Coding + general English", "Coding only", "General English only", "Rosetta Code languages", "Wikipedia (bulk)", "Code examples (bulk)", "Image workflow guides" }, 0);
+            ComboBox publicMix = rPublicMix = MakeCombo(new[] { "CodeAlpaca + Rosetta + Dolly", "CodeAlpaca + Rosetta", "Dolly general English", "Rosetta Code", "Wikimedia Wikipedia (bulk)", "CodeParrot GitHub Code Clean (bulk)", "Hugging Face Diffusers guides", "CodeAlpaca" }, 0);
             TextBox publicTopics = new TextBox();
             TextBox publicLanguages = new TextBox();
             TextBox maxBulkMiB = new TextBox { Text = "10240" };
             TextBlock bulkNote = new TextBlock { Text = "Bulk limits apply to the saved collection. A focused search or a small source can finish below the limit.", TextWrapping = TextWrapping.Wrap };
             publicMix.SelectionChanged += delegate
             {
-                bool bulk = publicMix.SelectedIndex >= 4;
+                bool bulk = publicMix.SelectedIndex >= 4 && publicMix.SelectedIndex <= 6;
                 maxBulkMiB.IsEnabled = bulk;
                 bulkNote.Visibility = bulk ? Visibility.Visible : Visibility.Collapsed;
                 rPublicDatasetLimit.Text = bulk ? "Unlimited" : UserSettings.GetPublicPairBudget();
@@ -1384,7 +1387,7 @@ namespace ACTU
                         MessageBox.Show("Wait for training to finish before adding public training pairs.");
                         return;
                     }
-                    bool bulk = publicMix.SelectedIndex >= 4;
+                    bool bulk = publicMix.SelectedIndex >= 4 && publicMix.SelectedIndex <= 6;
                     string maximum;
                     int size = 0;
                     if (!AppSettings.TryPublicPairBudget(rPublicDatasetLimit.Text, out maximum))
@@ -1397,18 +1400,19 @@ namespace ACTU
                         MessageBox.Show("Enter a collection limit between 1 and 102,400 MiB.");
                         return;
                     }
-                    string mix = new[] { "mixed", "coding", "general", "languages", "wikipedia", "code-bulk", "image-guides" }[Math.Max(0, publicMix.SelectedIndex)];
+                    string pack = DatasetSourceKeys[Math.Max(0, publicMix.SelectedIndex)];
+                    string mix = pack == "" ? "mixed" : pack;
                     string args = " --mode " + mix + " --topics=" + QuoteProcessArgument(publicTopics.Text)
                         + " --languages=" + QuoteProcessArgument(publicLanguages.Text) + " --limit " + (maximum == "Unlimited" ? "0" : maximum)
                         + (bulk ? " --max-mib " + size : "");
                     WasResearching = true;
-                    ResearchEngine.StartPublicDataset(ResearchEngine.PublicPackPath(mix), args,
+                    ResearchEngine.StartPublicDataset(ResearchEngine.PublicPackPath(pack), args,
                         mix != "general" && mix != "image-guides", bulk, delegate
                         {
                             Ui(delegate
                             {
                                 tUsePublic.IsChecked = true;
-                                tPublicPack.SelectedIndex = mix == "wikipedia" ? 1 : mix == "code-bulk" ? 2 : mix == "image-guides" ? 3 : 0;
+                                tPublicPack.SelectedIndex = Array.IndexOf(TrainerPackKeys, pack);
                             });
                         });
                     RefreshResearchFeedUi(true);
@@ -1488,6 +1492,9 @@ namespace ACTU
             Button sendToTrain = WpfTheme.Btn("TRAIN AI WITH THIS KNOWLEDGE (01)", "OkBtn"); sendToTrain.Margin = new Thickness(0, 6, 0, 0);
             sendToTrain.Click += new RoutedEventHandler(delegate(object s, RoutedEventArgs e) { SwitchModule("01", "Teacher-to-Student Neural Trainer"); });
             left.Children.Add(sendToTrain);
+            Button openKnowledge = WpfTheme.Btn("Open sorted knowledge folder", null);
+            openKnowledge.Click += delegate { Process.Start("explorer.exe", QuoteProcessArgument(ResearchEngine.SortedKnowledgeDir)); };
+            left.Children.Add(openKnowledge);
 
             lScroll.Content = left; leftBd.Child = lScroll;
 
@@ -1508,6 +1515,8 @@ namespace ACTU
             statsGrid.Children.Add(MakeStatCell6("CAP REMAINING", "500 MB", out rsCapRem, 4, "InfoBrush"));
             statsGrid.Children.Add(MakeStatCell6("DRIVE FREE", "-- GB", out rsDiskFree, 5, "MutedBrush"));
             statOuter.Children.Add(statsGrid);
+            researchTotal = new TextBlock { Text = "Counting saved knowledge...", Margin = new Thickness(14, 0, 14, 8) };
+            statOuter.Children.Add(researchTotal);
 
             // Live Dual Meters: Time Progress + Storage Capacity Progress
             Grid dualMeters = new Grid { Margin = new Thickness(14, 0, 14, 10) };
@@ -1598,7 +1607,7 @@ namespace ACTU
             rsVer.Text = saved < 0 || queued < 0 ? "Counting..." : saved.ToString("N0") + " / " + queued.ToString("N0");
             if (rCrawlerStrategy.SelectedIndex == 2 && rPublicMix != null)
             {
-                long publicCount = ResearchEngine.GetPublicPackCount(rPublicMix.SelectedIndex);
+                long publicCount = ResearchEngine.GetPublicPackCount(DatasetSourceKeys[Math.Max(0, rPublicMix.SelectedIndex)]);
                 if (publicCount >= 0) rsScraped.Text = publicCount.ToString("N0") + " public training pairs";
             }
             rsSpeed.Text = dps.ToString("F0", CultureInfo.InvariantCulture) + "/s | " + liveMbps.ToString("F0", CultureInfo.InvariantCulture) + " Mbps";
@@ -1616,7 +1625,9 @@ namespace ACTU
             rPauseBtn.IsEnabled = running && phase != "PUBLIC_DATASET"; rPauseBtn.Content = paused ? "Resume" : "Pause";
             rStopBtn.IsEnabled = running;
 
-            NavResBadge.Text = saved < 0 ? "..." : saved.ToString("N0");
+            long total = ResearchEngine.TotalRecords;
+            researchTotal.Text = total < 0 ? "Counting saved knowledge..." : total.ToString("N0") + " total knowledge records";
+            NavResBadge.Text = total < 0 ? "..." : total.ToString("N0");
             NavResBadge.SetResourceReference(TextBlock.ForegroundProperty, running ? "OkBrush" : "MutedBrush");
 
 
@@ -1932,12 +1943,59 @@ namespace ACTU
             RegisterModule("03", g);
         }
 
+        public void OpenActuFile(string file)
+        {
+            ShowAndFocus();
+            try
+            {
+                string path = System.IO.Path.GetFullPath(file);
+                if (!File.Exists(path)) throw new FileNotFoundException("File not found: " + path);
+                string extension = System.IO.Path.GetExtension(path).ToLowerInvariant();
+                if (extension == ".actumodel")
+                {
+                    SwitchModule("03", "Chat, Tools & Code Sandbox Workbench");
+                    ImportNativeModel(path, null);
+                    return;
+                }
+                if (extension != ".actufile") throw new NotSupportedException("Unsupported file extension: " + extension);
+                if (new FileInfo(path).Length > 65536) throw new FormatException("The ACTU inventory file exceeds 64 KiB.");
+                var inventory = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(File.ReadAllText(path));
+                object kind, version, total;
+                if (inventory == null || !inventory.TryGetValue("kind", out kind) || !Equals(kind, "knowledge-inventory"))
+                    throw new NotSupportedException("Unrecognized ACTU file kind.");
+                if (!inventory.TryGetValue("version", out version) || !Equals(version, 1))
+                    throw new NotSupportedException("Unsupported ACTU inventory version.");
+                if (!inventory.TryGetValue("total", out total) || !(total is int || total is long) || Convert.ToInt64(total) < 0)
+                    throw new FormatException("The ACTU inventory does not contain a valid record count.");
+                SwitchModule("02", "Knowledge Scraper");
+                if (!string.Equals(path, ResearchEngine.InventoryPath, StringComparison.OrdinalIgnoreCase))
+                    MessageBox.Show("This inventory snapshot contains " + Convert.ToInt64(total).ToString("N0") +
+                        " records. The dashboard shows the knowledge stored on this PC.", "ACTU knowledge inventory");
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(ex.GetType().Name + " — " + ex.Message, "Cannot open ACTU file");
+            }
+        }
+
         private void ImportNativeModel(Button button)
         {
-            if (ForgeEngine.TrainRunning) { MessageBox.Show("Wait for training to finish before importing a model."); return; }
             string source = PickFile("ACTU Native model (*.actumodel)|*.actumodel");
-            if (string.IsNullOrEmpty(source)) return;
-            button.IsEnabled = false;
+            if (!string.IsNullOrEmpty(source)) ImportNativeModel(source, button);
+        }
+
+        private void ImportNativeModel(string source, Button button)
+        {
+            if (ForgeEngine.TrainRunning) { MessageBox.Show("Wait for training to finish before importing a model."); return; }
+            for (int i = 0; i < LoadedAgents.Count; i++)
+            {
+                if (string.Equals(LoadedAgents[i].ScratchCheckpointPath, source, StringComparison.OrdinalIgnoreCase))
+                {
+                    cAgentCombo.SelectedIndex = i;
+                    return;
+                }
+            }
+            if (button != null) button.IsEnabled = false;
             ThreadPool.QueueUserWorkItem(delegate
             {
                 try
@@ -1947,6 +2005,8 @@ namespace ACTU
                     string script = System.IO.Path.Combine(ForgeEngine.TrainerDir, "infer_scratch.py");
                     string input = HardwareEngine.RunProcessCapture(python, QuoteProcessArgument(script) +
                         " --describe-native --ckpt " + QuoteProcessArgument(source), 60000).Trim();
+                    if (string.IsNullOrWhiteSpace(input))
+                        throw new InvalidDataException("The file could not be read as an ACTU Native checkpoint. Check the model file and the installed trainer.");
                     var description = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(input);
                     string displayName = Convert.ToString(description["name"]);
                     string uniqueName = displayName + " " + Guid.NewGuid().ToString("N").Substring(0, 6);
@@ -1961,10 +2021,16 @@ namespace ACTU
                         ScratchCheckpointPath = model, ContextLen = Convert.ToInt32(description["context"]),
                         FinalTrainingLoss = Convert.ToDouble(description["validation_loss"], CultureInfo.InvariantCulture)
                     });
-                    Ui(delegate { RefreshAllDropdowns(); MessageBox.Show("Added " + uniqueName + " to Workbench."); });
+                    Ui(delegate
+                    {
+                        RefreshAllDropdowns();
+                        for (int i = 0; i < LoadedAgents.Count; i++)
+                            if (LoadedAgents[i].Name == uniqueName) { cAgentCombo.SelectedIndex = i; break; }
+                        MessageBox.Show("Added " + uniqueName + " to Workbench.");
+                    });
                 }
-                catch (Exception ex) { Ui(delegate { MessageBox.Show("Could not import the ACTU Native model. " + ex.Message); }); }
-                finally { Ui(delegate { button.IsEnabled = true; }); }
+                catch (Exception ex) { Ui(delegate { MessageBox.Show(ex.GetType().Name + " — " + ex.Message, "Cannot open ACTU Native model"); }); }
+                finally { if (button != null) Ui(delegate { button.IsEnabled = true; }); }
             });
         }
 

@@ -56,7 +56,7 @@ def collect(output, mode, topics, limit, languages=""):
     terms = [term.casefold().strip() for term in topics.split(",") if term.strip()]
     selected_languages = {lang.strip().casefold() for lang in languages.split(",") if lang.strip()}
     streams = []
-    if mode in ("mixed", "coding") and not selected_languages:
+    if mode == "code-alpaca" or (mode in ("mixed", "coding") and not selected_languages):
         streams.append(from_code())
     if mode in ("mixed", "coding", "languages"):
         streams.append(from_rosetta(selected_languages))
@@ -119,7 +119,7 @@ def collect(output, mode, topics, limit, languages=""):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--mode", choices=["mixed", "coding", "general", "languages"], default="mixed")
+    parser.add_argument("--mode", choices=["mixed", "coding", "general", "languages", "code-alpaca"], default="mixed")
     parser.add_argument("--topics", default="")
     parser.add_argument("--languages", default="")
     parser.add_argument("--limit", type=int, default=25000)

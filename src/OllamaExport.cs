@@ -13,10 +13,20 @@ namespace ACTU
 {
     internal static class OllamaExport
     {
-        private const string ScratchTemplate = "{{ if .Messages }}{{ range .Messages }}" +
+        private const string ScratchTemplate = "{{ if .System }}<user>{{ .System }}<end>{{ end }}" +
+            "{{ if .Messages }}{{ range .Messages }}" +
             "{{ if eq .Role \"user\" }}<user>{{ .Content }}{{ end }}" +
             "{{ if eq .Role \"assistant\" }}<assistant>{{ .Content }}<end>{{ end }}" +
             "{{ end }}{{ else }}<user>{{ .Prompt }}{{ end }}<assistant>";
+
+        private static string IdentityPrompt(ChildAiSpec agent)
+        {
+            string name = Regex.Replace(agent.Name ?? "ACTU Model", @"[\s""\p{C}]+", " ").Trim();
+            string purpose = Regex.Replace(agent.Purpose ?? "", @"[\s""\p{C}]+", " ").Trim();
+            return "Your name is " + (name.Length == 0 ? "ACTU Model" : name) +
+                ". Use this name when asked who you are." +
+                (purpose.Length > 0 ? " Your purpose is: " + purpose : "");
+        }
 
         private static string GetModelName(string name)
         {
@@ -97,7 +107,7 @@ namespace ACTU
             };
             var create = new Dictionary<string, object>
             {
-                { "model", name }, { "stream", false }, { "parameters", parameters },
+                { "model", name }, { "stream", false }, { "parameters", parameters }, { "system", IdentityPrompt(agent) },
                 { "files", new Dictionary<string, string> { { "model.gguf", UploadBlob(basePath) } } }
             };
             if (standalone)
@@ -200,6 +210,7 @@ namespace ACTU
             if (standalone) File.Copy(basePath, destinationModel);
             else MergeAdapter(agent, adapter, destinationModel);
             StringBuilder modelfile = new StringBuilder("FROM ./model.gguf\n");
+            modelfile.Append("SYSTEM \"\"\"").Append(IdentityPrompt(agent)).Append("\"\"\"\n");
             if (standalone)
             {
                 modelfile.Append("TEMPLATE \"\"\"").Append(ScratchTemplate).Append("\"\"\"\n");

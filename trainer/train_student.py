@@ -263,6 +263,11 @@ def public_rows(args):
         yield from (row for row in batch if row is not None)
 
 
+def verified_rows(args):
+    if args.research_dataset and Path(args.research_dataset).is_file():
+        yield from iter_jsonl(args.research_dataset, args.knowledge_max_mib * 1024 ** 2)
+
+
 def ensure_llama_cpp_converters():
     release = "b6500"
     cache_dir = trainer_cache_dir() / release
@@ -382,10 +387,10 @@ def run_qlora_training(args):
         props = torch.cuda.get_device_properties(0)
         print(f"[TRAINER] GPU: {props.name} ({props.total_memory / (1024**3):.1f} GB VRAM)", flush=True)
 
-    rows = load_jsonl(args.dataset)
-    if args.public_dataset:
-        from itertools import islice
-        rows.extend(islice(public_rows(args), args.curriculum_limit * 2))
+    from itertools import chain, islice, zip_longest
+
+    sources = zip_longest(iter_jsonl(args.dataset), public_rows(args), verified_rows(args))
+    rows = list(islice((row for row in chain.from_iterable(sources) if row is not None), args.curriculum_limit * 2))
     if len(rows) < 2:
         raise RuntimeError("Dataset has fewer than 2 valid Q&A pairs.")
     rows = build_interleaved_curriculum(rows, args.curriculum_limit)
@@ -576,8 +581,8 @@ def training_signature(args, weights_path):
     with open(args.dataset, "rb") as dataset:
         dataset_id = hashlib.file_digest(dataset, "sha256").hexdigest()
     public_id = []
-    for path in args.public_dataset:
-        if not Path(path).is_file():
+    for path in [args.research_dataset, *args.public_dataset]:
+        if not path or not Path(path).is_file():
             continue
         digest = hashlib.sha256()
         remaining = args.knowledge_max_mib * 1024 ** 2
@@ -671,7 +676,7 @@ def run_scratch_baby_gpt(args):
     from itertools import chain, islice, zip_longest
 
     rows = {}
-    extra = iter_jsonl(args.research_dataset, args.knowledge_max_mib * 1024 ** 2) if args.research_dataset and Path(args.research_dataset).is_file() else ()
+    extra = verified_rows(args)
     public = public_rows(args)
     public_english = []
     teacher_questions = []

@@ -234,8 +234,10 @@ namespace ACTU
         private void RefreshDatasetCount()
         {
             long saved = ResearchEngine.SavedPairs;
-            dsCountLbl.Text = saved < 0 ? "Counting..." : "Showing " + Math.Min(DsRows.Count, saved).ToString("N0") + " of " + saved.ToString("N0");
-            NavDsBadge.Text = saved < 0 ? "..." : saved.ToString("N0");
+            long total = ResearchEngine.TotalRecords;
+            dsCountLbl.Text = total < 0 ? "Counting..." : total.ToString("N0") + " total knowledge records | " +
+                Math.Min(DsRows.Count, saved).ToString("N0") + " of " + saved.ToString("N0") + " verified web pairs shown";
+            NavDsBadge.Text = total < 0 ? "..." : total.ToString("N0");
         }
 
         private bool CanEditDataset()
@@ -602,7 +604,7 @@ namespace ACTU
             delK.Click += new RoutedEventHandler(delegate(object s, RoutedEventArgs e)
             {
                 KnowledgeRow r = kGrid.SelectedItem as KnowledgeRow;
-                if (r != null) { string dir = Path.Combine(ToolsAndMemory.KnowledgeDir, r.Name); if (Directory.Exists(dir)) Directory.Delete(dir, true); RefreshKnowledgeUi(); }
+                if (r != null) { string dir = Path.Combine(ResearchEngine.ImportedKnowledgeDir, r.Name); if (Directory.Exists(dir)) Directory.Delete(dir, true); RefreshKnowledgeUi(); }
             });
             rTop.Children.Add(delK);
             rTop.Children.Add(WpfTheme.SectionHeader("Test Offline RAG Retrieval", null));

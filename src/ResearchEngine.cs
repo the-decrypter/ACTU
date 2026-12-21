@@ -53,13 +53,17 @@ namespace ACTU
 
     public static class ResearchEngine
     {
-        public static string ResearchDir { get { return ToolsAndMemory.KnowledgeDir; } }
-        public static string ScrapedDocsDir { get { return Path.Combine(ToolsAndMemory.KnowledgeDir, "Scraped"); } }
-        public static string VerifiedDatasetPath { get { return Path.Combine(ToolsAndMemory.KnowledgeDir, "verified_dataset.jsonl"); } }
-        public static string PendingVerifyPath { get { return Path.Combine(ToolsAndMemory.KnowledgeDir, "pending_verify.jsonl"); } }
+        public static string SortedKnowledgeDir { get { return Path.Combine(ToolsAndMemory.KnowledgeDir, "sorted-knowledge"); } }
+        public static string ResearchDir { get { return Path.Combine(SortedKnowledgeDir, "web"); } }
+        public static string ImportedKnowledgeDir { get { return Path.Combine(SortedKnowledgeDir, "imported"); } }
+        public static string InventoryPath { get { return Path.Combine(SortedKnowledgeDir, "knowledge.actufile"); } }
+        public static string WebIndexPath { get { return Path.Combine(ResearchDir, "knowledge_fts.db"); } }
+        public static string ScrapedDocsDir { get { return Path.Combine(ResearchDir, "Scraped"); } }
+        public static string VerifiedDatasetPath { get { return Path.Combine(ResearchDir, "verified_dataset.jsonl"); } }
+        public static string PendingVerifyPath { get { return Path.Combine(ResearchDir, "pending_verify.jsonl"); } }
         private static string VerificationBatchPath { get { return Path.Combine(ResearchDir, "pending_verify.inflight.jsonl"); } }
         private static string WebPassageIndex { get { return Path.Combine(ResearchDir, "web_passages_seen.txt"); } }
-        public static string FeedCachePath { get { return Path.Combine(ToolsAndMemory.KnowledgeDir, "live_feed.json"); } }
+        public static string FeedCachePath { get { return Path.Combine(ResearchDir, "live_feed.json"); } }
 
         private static readonly object SyncLock = new object();
         private static readonly object DiskWriteLock = new object();
@@ -203,6 +207,7 @@ namespace ACTU
         {
             ToolsAndMemory.InitDirs();
             Directory.CreateDirectory(ScrapedDocsDir);
+            MigrateLegacyKnowledge();
             LoadFeedFromDisk();
             try
             {
@@ -259,34 +264,114 @@ namespace ACTU
             }
         }
 
-        public static string PublicDatasetPath { get { return Path.Combine(ResearchDir, "public_training.jsonl"); } }
+        public static readonly string[] PublicPackKeys =
+            { "", "wikipedia", "code-bulk", "image-guides", "coding", "general", "languages", "code-alpaca" };
+        private static readonly string[] PublicPackFolders =
+            { "mixed", "wikipedia", "code-bulk", "image-guides", "coding", "general-english", "rosetta-code", "code-alpaca" };
+        private static readonly string[] PublicPackFiles =
+            { "public_training.jsonl", "public_wikipedia.jsonl", "public_code_bulk.jsonl", "public_image_guides.jsonl",
+                "training.jsonl", "training.jsonl", "training.jsonl", "training.jsonl" };
+
+        public static IEnumerable<string> SelectedPublicPacks(string selection)
+        {
+            if (selection == "all") return PublicPackKeys.Select(PublicPackPath);
+            if (string.IsNullOrEmpty(selection))
+                return new[] { "", "coding", "general", "languages", "code-alpaca" }.Select(PublicPackPath);
+            return new[] { PublicPackPath(selection) };
+        }
         public static string PublicPackPath(string pack)
         {
-            switch (pack)
+            int index = Array.IndexOf(PublicPackKeys, pack ?? "");
+            if (index < 0) index = 0;
+            return Path.Combine(SortedKnowledgeDir, Path.Combine("public", PublicPackFolders[index], PublicPackFiles[index]));
+        }
+
+        private static readonly JsonlTally[] PublicTallies =
+            PublicPackKeys.Select(key => new JsonlTally()).ToArray();
+        private static long _publicPairs = -1;
+        private static long _totalRecords = -1;
+        private static long[] publicCounts;
+        public static long PublicPairs { get { return Interlocked.Read(ref _publicPairs); } }
+        public static long TotalRecords { get { return Interlocked.Read(ref _totalRecords); } }
+
+        public static long GetPublicPackCount(string key)
+        {
+            long[] counts = publicCounts;
+            int index = Array.IndexOf(PublicPackKeys, key ?? "");
+            return counts == null || index < 0 ? -1 : counts[index];
+        }
+
+        private static void MigrateLegacyKnowledge()
+        {
+            string oldFallback = Path.Combine(LlamaEngine.AppDataDir, "knowledge");
+            bool installed = File.Exists(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "actu-install.marker"));
+            string[] roots = installed ? new[] { ToolsAndMemory.KnowledgeDir, oldFallback } : new[] { ToolsAndMemory.KnowledgeDir };
+            foreach (string root in roots.Distinct(StringComparer.OrdinalIgnoreCase))
             {
-                case "wikipedia": return Path.Combine(ResearchDir, "public_wikipedia.jsonl");
-                case "code-bulk": return Path.Combine(ResearchDir, "public_code_bulk.jsonl");
-                case "image-guides": return Path.Combine(ResearchDir, "public_image_guides.jsonl");
-                default: return PublicDatasetPath;
+                if (!Directory.Exists(root)) continue;
+                foreach (string name in new[] { "verified_dataset.jsonl", "pending_verify.jsonl", "pending_verify.inflight.jsonl",
+                    "web_passages_seen.txt", "live_feed.json", "knowledge_fts.db", "knowledge_fts.db-wal",
+                    "knowledge_fts.db-shm", "knowledge_fts.db-journal" })
+                    MoveLegacyFile(Path.Combine(root, name), Path.Combine(ResearchDir, name));
+                for (int i = 0; i < 4; i++)
+                {
+                    string source = Path.Combine(root, PublicPackFiles[i]);
+                    string destination = PublicPackPath(PublicPackKeys[i]);
+                    bool conflicting = File.Exists(source) && File.Exists(destination);
+                    foreach (string suffix in new[] { "", ".chat.sqlite", ".chat.sqlite-wal", ".chat.sqlite-shm",
+                        ".chat.sqlite-journal", ".index.sqlite", ".index.sqlite-wal", ".index.sqlite-shm", ".index.sqlite-journal" })
+                    {
+                        if (conflicting && suffix.Length > 0 && File.Exists(source + suffix))
+                            File.Move(source + suffix, RecoveryPath(Path.GetFileName(source + suffix)));
+                        else MoveLegacyFile(source + suffix, destination + suffix);
+                    }
+                }
+                string oldDocs = Path.Combine(root, "Scraped");
+                if (Directory.Exists(oldDocs))
+                    MoveLegacyDirectory(oldDocs, ScrapedDocsDir);
+                Directory.CreateDirectory(ImportedKnowledgeDir);
+                foreach (string directory in Directory.GetDirectories(root))
+                    if (!string.Equals(Path.GetFileName(directory), "sorted-knowledge", StringComparison.OrdinalIgnoreCase))
+                        MoveLegacyDirectory(directory, Path.Combine(ImportedKnowledgeDir, Path.GetFileName(directory)));
             }
         }
 
-        private static readonly JsonlTally PublicTally = new JsonlTally();
-        private static long _publicPairs = -1;
-        public static long PublicPairs { get { return Interlocked.Read(ref _publicPairs); } }
-        private static readonly JsonlTally WikiTally = new JsonlTally();
-        private static readonly JsonlTally CodeTally = new JsonlTally();
-        private static readonly JsonlTally ImageTally = new JsonlTally();
-        private static long _wikiPairs = -1, _codePairs = -1, _imagePairs = -1;
-        public static long GetPublicPackCount(int selection)
+        private static string RecoveryPath(string name)
         {
-            switch (selection)
+            string folder = Path.Combine(SortedKnowledgeDir, "legacy-recovery");
+            Directory.CreateDirectory(folder);
+            return Path.Combine(folder, Guid.NewGuid().ToString("N") + "-" + name);
+        }
+
+        private static void MoveLegacyDirectory(string source, string destination)
+        {
+            if (Directory.Exists(destination) && !Directory.EnumerateFileSystemEntries(destination).Any())
+                Directory.Delete(destination);
+            Directory.Move(source, Directory.Exists(destination) ? RecoveryPath(Path.GetFileName(source)) : destination);
+        }
+
+        private static void MoveLegacyFile(string source, string destination)
+        {
+            if (!File.Exists(source)) return;
+            Directory.CreateDirectory(Path.GetDirectoryName(destination));
+            File.Move(source, File.Exists(destination) ? RecoveryPath(Path.GetFileName(source)) : destination);
+        }
+
+        private static void WriteInventory(long verified, long pending, long[] counts)
+        {
+            var entries = new Dictionary<string, long> { { "verified-web", verified }, { "pending-web", pending } };
+            for (int i = 0; i < PublicPackKeys.Length; i++) entries.Add("public/" + PublicPackFolders[i], counts[i]);
+            Directory.CreateDirectory(SortedKnowledgeDir);
+            string json = new JavaScriptSerializer().Serialize(new
             {
-                case 4: return Interlocked.Read(ref _wikiPairs);
-                case 5: return Interlocked.Read(ref _codePairs);
-                case 6: return Interlocked.Read(ref _imagePairs);
-                default: return PublicPairs;
-            }
+                kind = "knowledge-inventory", version = 1, total = verified + pending + counts.Sum(),
+                trainingReady = verified + counts.Sum(), counts = entries
+            });
+            if (File.Exists(InventoryPath) && File.ReadAllText(InventoryPath) == json) return;
+            string temporary = InventoryPath + ".tmp";
+            File.WriteAllText(temporary, json, new UTF8Encoding(false));
+            if (File.Exists(InventoryPath)) File.Replace(temporary, InventoryPath, null);
+            else File.Move(temporary, InventoryPath);
         }
 
         private static readonly JsonlTally SavedTally = new JsonlTally();
@@ -302,12 +387,16 @@ namespace ACTU
             {
                 try
                 {
-                    Interlocked.Exchange(ref _publicPairs, PublicTally.Read(PublicDatasetPath));
-                    Interlocked.Exchange(ref _wikiPairs, WikiTally.Read(PublicPackPath("wikipedia")));
-                    Interlocked.Exchange(ref _codePairs, CodeTally.Read(PublicPackPath("code-bulk")));
-                    Interlocked.Exchange(ref _imagePairs, ImageTally.Read(PublicPackPath("image-guides")));
-                    Interlocked.Exchange(ref _savedPairs, SavedTally.Read(VerifiedDatasetPath));
-                    Interlocked.Exchange(ref _queuedDocs, PendingTally.Read(PendingVerifyPath) + InflightTally.Read(VerificationBatchPath));
+                    long[] counts = PublicPackKeys.Select((key, i) => PublicTallies[i].Read(PublicPackPath(key))).ToArray();
+                    long verified = SavedTally.Read(VerifiedDatasetPath);
+                    long pending = PendingTally.Read(PendingVerifyPath) + InflightTally.Read(VerificationBatchPath);
+                    long publicTotal = counts.Sum();
+                    publicCounts = counts;
+                    Interlocked.Exchange(ref _publicPairs, publicTotal);
+                    Interlocked.Exchange(ref _savedPairs, verified);
+                    Interlocked.Exchange(ref _queuedDocs, pending);
+                    Interlocked.Exchange(ref _totalRecords, publicTotal + verified + pending);
+                    WriteInventory(verified, pending, counts);
                 }
                 catch (IOException) { } // Retry on the next refresh if the verifier rotates its queue.
                 catch (UnauthorizedAccessException) { }
@@ -745,7 +834,9 @@ namespace ACTU
                 finally
                 {
                     ActiveMachProc = null;
-                    lock (SavedTally) { PublicTally.Reset(); }
+                    lock (SavedTally)
+                        for (int i = 0; i < PublicPackKeys.Length; i++)
+                            if (PublicPackPath(PublicPackKeys[i]) == outputPath) PublicTallies[i].Reset();
                     RefreshCorpusCounts();
                     if (StopRequested) CurrentActivity = "Public dataset import stopped.";
                     CurrentPhase = "DONE"; IsRunning = false;

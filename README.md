@@ -180,3 +180,11 @@ and the [Diffusers documentation](https://huggingface.co/docs/diffusers).
 Workbench searches verified scraper passages and the public collection enabled for the selected model. It checks the question's main terms in the passage, skips weak matches, and supplies numbered excerpts to chat models as evidence. ACTU Native scratch chat displays matching excerpts directly.
 
 In **02 Knowledge Scraper**, select **Public training datasets (no login)** and choose a source. Imports save directly to the knowledge folder as training pairs and select the collection in the Trainer. Web verification controls are available in the web crawler modes. Workbench searches the first 25,000 pairs within the first 64 MiB of each public collection. The full saved collection is available to the Trainer, subject to its configured limits.
+
+### Sorted knowledge and record counts
+
+ACTU stores web, public, and imported knowledge under `knowledge/sorted-knowledge`. Setup keeps existing knowledge by default. Its Knowledge storage page can clear the current and legacy ACTU knowledge folders. The first launch moves legacy collections into the new layout. If two legacy copies share a destination, ACTU keeps the extra copy in `legacy-recovery` for manual review.
+
+`knowledge.actufile` stores counts for the active corpus. The dashboard total includes verified web pairs, pending web records, and all downloaded public packs. Dataset Studio previews only verified web pairs and labels that preview separately. Training reads verified web pairs and selected public packs directly from their sorted folders.
+
+Open a `.actufile` in Windows Explorer to view the Knowledge Scraper dashboard or a `.actumodel` to open the model in Workbench. New Ollama imports and exports carry the ACTU model name and purpose in their system prompt.
