@@ -820,12 +820,16 @@ namespace ACTU
                         if (!StopRequested && result == 0)
                         {
                             string summary = CurrentActivity;
-                            string indexer = Path.Combine(ForgeEngine.TrainerDir, "fts_query.py");
-                            CurrentActivity = "Saved training pairs. Preparing the Workbench search index...";
-                            HardwareEngine.RunProcessStreamingCancellable(python, MainWindow.QuoteProcessArgument(indexer) +
-                                " --index-public " + MainWindow.QuoteProcessArgument(outputPath), delegate { }, started);
-                            CurrentActivity = summary + " Saved to " + outputPath;
-                            if (!StopRequested && completed != null) completed();
+                            if (File.Exists(outputPath) && new FileInfo(outputPath).Length > 0)
+                            {
+                                string indexer = Path.Combine(ForgeEngine.TrainerDir, "fts_query.py");
+                                CurrentActivity = "Preparing the Workbench search index...";
+                                HardwareEngine.RunProcessStreamingCancellable(python, MainWindow.QuoteProcessArgument(indexer) +
+                                    " --index-public " + MainWindow.QuoteProcessArgument(outputPath), delegate { }, started);
+                                summary += " Saved to " + outputPath;
+                                if (!StopRequested && completed != null) completed();
+                            }
+                            CurrentActivity = summary;
                         }
                         else if (!StopRequested) CurrentActivity = "Public dataset import failed. " + CurrentActivity;
                     }

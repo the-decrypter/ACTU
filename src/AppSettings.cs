@@ -8,7 +8,6 @@ namespace ACTU
     public sealed class AppSettings
     {
         public bool CheckForUpdatesAtLaunch = true;
-        public int PublicDatasetLimit = 25000;
         public string PublicDatasetPairBudget = "";
         public bool DefaultNativeTraining = false;
         public bool KeepNativeModelWarm = true;
@@ -17,7 +16,7 @@ namespace ACTU
         public string GetPublicPairBudget()
         {
             return string.IsNullOrEmpty(PublicDatasetPairBudget)
-                ? Math.Max(1, PublicDatasetLimit).ToString(System.Globalization.CultureInfo.InvariantCulture)
+                ? "Unlimited"
                 : PublicDatasetPairBudget;
         }
 

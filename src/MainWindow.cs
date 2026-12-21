@@ -1343,14 +1343,10 @@ namespace ACTU
             ComboBox publicMix = rPublicMix = MakeCombo(new[] { "CodeAlpaca + Rosetta + Dolly", "CodeAlpaca + Rosetta", "Dolly general English", "Rosetta Code", "Wikimedia Wikipedia (bulk)", "CodeParrot GitHub Code Clean (bulk)", "Hugging Face Diffusers guides", "CodeAlpaca" }, 0);
             TextBox publicTopics = new TextBox();
             TextBox publicLanguages = new TextBox();
-            TextBox maxBulkMiB = new TextBox { Text = "10240" };
-            TextBlock bulkNote = new TextBlock { Text = "Bulk limits apply to the saved collection. A focused search or a small source can finish below the limit.", TextWrapping = TextWrapping.Wrap };
+            TextBox publicCap = new TextBox { Text = ToolsAndMemory.GetDriveFreeGb(ResearchEngine.SortedKnowledgeDir) > 50 ? "50" : "10" };
+            TextBlock bulkNote = new TextBlock { Text = "The cap includes data already saved for this source. A limited source or filter may run out first.", TextWrapping = TextWrapping.Wrap };
             publicMix.SelectionChanged += delegate
             {
-                bool bulk = publicMix.SelectedIndex >= 4 && publicMix.SelectedIndex <= 6;
-                maxBulkMiB.IsEnabled = bulk;
-                bulkNote.Visibility = bulk ? Visibility.Visible : Visibility.Collapsed;
-                rPublicDatasetLimit.Text = bulk ? "Unlimited" : UserSettings.GetPublicPairBudget();
                 if (rsScraped != null) RefreshResearchFeedUi(false);
             };
             TextBlock publicStatus = new TextBlock { TextWrapping = TextWrapping.Wrap };
@@ -1359,9 +1355,7 @@ namespace ACTU
             publicFields.Children.Add(WpfTheme.Field("Topic filter (comma-separated, blank for variety)", publicTopics));
             publicFields.Children.Add(WpfTheme.Field("Rosetta languages (optional comma-separated names)", publicLanguages));
             publicFields.Children.Add(WpfTheme.Field("Maximum new pairs (number or Unlimited)", rPublicDatasetLimit));
-            maxBulkMiB.IsEnabled = false;
-            bulkNote.Visibility = Visibility.Collapsed;
-            publicFields.Children.Add(WpfTheme.Field("Bulk collection size cap (MiB)", maxBulkMiB));
+            publicFields.Children.Add(WpfTheme.Field("Collection storage cap (GiB, 1 to 100)", publicCap));
             publicFields.Children.Add(bulkNote);
             publicFields.Children.Add(publicStatus);
             publicSettings.Content = publicFields;
@@ -1395,16 +1389,16 @@ namespace ACTU
                         MessageBox.Show("Enter Unlimited or a positive number with up to 256 digits.");
                         return;
                     }
-                    if (bulk && (!int.TryParse(maxBulkMiB.Text, out size) || size < 1 || size > 102400))
+                    if (!int.TryParse(publicCap.Text, out size) || size < 1 || size > 100)
                     {
-                        MessageBox.Show("Enter a collection limit between 1 and 102,400 MiB.");
+                        MessageBox.Show("Enter a collection storage cap between 1 and 100 GiB.");
                         return;
                     }
                     string pack = DatasetSourceKeys[Math.Max(0, publicMix.SelectedIndex)];
                     string mix = pack == "" ? "mixed" : pack;
                     string args = " --mode " + mix + " --topics=" + QuoteProcessArgument(publicTopics.Text)
                         + " --languages=" + QuoteProcessArgument(publicLanguages.Text) + " --limit " + (maximum == "Unlimited" ? "0" : maximum)
-                        + (bulk ? " --max-mib " + size : "");
+                        + " --max-mib " + (size * 1024);
                     WasResearching = true;
                     ResearchEngine.StartPublicDataset(ResearchEngine.PublicPackPath(pack), args,
                         mix != "general" && mix != "image-guides", bulk, delegate

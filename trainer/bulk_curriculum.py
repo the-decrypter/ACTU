@@ -7,6 +7,8 @@ from pathlib import Path
 import re
 import shutil
 import sqlite3
+import time
+from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 WIKI = "wikimedia/wikipedia"
@@ -18,16 +20,54 @@ PERMISSIVE = {"mit", "apache-2.0", "bsd-2-clause", "bsd-3-clause", "isc", "unlic
 def parquet_rows(repository, folder, columns):
     from huggingface_hub import HfFileSystem
     from pyarrow.parquet import ParquetFile
+    from pyarrow import ArrowInvalid
+    errors = (OSError, ArrowInvalid)
+    try:
+        from requests.exceptions import RequestException
+        errors += (RequestException,)
+    except ImportError:
+        pass
+    try:
+        from httpx import HTTPStatusError, TransportError
+        errors += (HTTPStatusError, TransportError)
+    except ImportError:
+        pass
 
     fs = HfFileSystem(token=False)
-    shards = sorted(fs.glob(f"datasets/{repository}/{folder}/*.parquet"))
+    for attempt in range(4):
+        try:
+            shards = sorted(fs.glob(f"datasets/{repository}/{folder}/*.parquet"))
+            break
+        except errors as error:
+            status = getattr(getattr(error, "response", None), "status_code", None)
+            if isinstance(error, FileNotFoundError) or attempt == 3 or (status and status < 500 and status not in (408, 429)):
+                raise RuntimeError(f"Could not list the public shards for {repository}: {type(error).__name__}.") from error
+            print(f"Could not list {repository}. Retrying ({attempt + 1}/3)...", flush=True)
+            time.sleep(2 ** attempt)
     if not shards:
         raise RuntimeError(f"No public Parquet files found for {repository}.")
     for shard in shards:
         print(f"Reading {shard.rsplit('/', 1)[-1]} from {repository}", flush=True)
-        with fs.open(shard, "rb", block_size=2 ** 20) as stream:
-            for batch in ParquetFile(stream).iter_batches(batch_size=64, columns=columns):
-                yield from batch.to_pylist()
+        group = 0
+        failures = 0
+        while True:
+            try:
+                with fs.open(shard, "rb", block_size=2 ** 20) as stream:
+                    parquet = ParquetFile(stream)
+                    while group < parquet.num_row_groups:
+                        table = parquet.read_row_group(group, columns=columns)
+                        for batch in table.to_batches(max_chunksize=64):
+                            yield from batch.to_pylist()
+                        group += 1
+                        failures = 0
+                break
+            except errors as error:
+                status = getattr(getattr(error, "response", None), "status_code", None)
+                if failures >= 3 or (status and status < 500 and status not in (408, 429)):
+                    raise RuntimeError(f"Download interrupted in {shard.rsplit('/', 1)[-1]}, group {group + 1}. Run the import again to continue.") from error
+                failures += 1
+                print(f"Connection interrupted. Retrying the same shard group ({failures}/3)...", flush=True)
+                time.sleep(2 ** (failures - 1))
 
 
 def wikipedia():
@@ -70,10 +110,21 @@ def images():
     for topic in pages:
         path = f"docs/source/en/using-diffusers/{topic}.md"
         url = f"https://raw.githubusercontent.com/huggingface/diffusers/main/{path}"
-        try:
-            with urlopen(Request(url, headers={"User-Agent": "ACTU Knowledge Scraper"}), timeout=15) as response:
-                text = response.read(512 * 1024).decode("utf-8")
-        except OSError:
+        text = ""
+        for attempt in range(4):
+            try:
+                with urlopen(Request(url, headers={"User-Agent": "ACTU Knowledge Scraper"}), timeout=15) as response:
+                    text = response.read(512 * 1024).decode("utf-8")
+                break
+            except OSError as error:
+                status = error.code if isinstance(error, HTTPError) else None
+                if status == 404:
+                    break
+                if attempt == 3 or (status and status < 500 and status not in (408, 429)):
+                    raise RuntimeError(f"Could not download image guide {topic}: {type(error).__name__}.") from error
+                print(f"Could not download image guide {topic}. Retrying ({attempt + 1}/3)...", flush=True)
+                time.sleep(2 ** attempt)
+        if not text:
             continue
         text = re.sub(r"<!--.*?-->", "", text, flags=re.DOTALL)
         sections = re.split(r"(?m)^(#{1,3}) +([^\n]+)\n+", text)
@@ -94,11 +145,14 @@ def key_for(example):
     return hashlib.sha256(content.encode("utf-8")).digest()
 
 
-def collect(output, mode, max_bytes, max_rows, topics="", selected_languages=""):
+def append_examples(output, examples, max_bytes, max_rows):
     output.parent.mkdir(parents=True, exist_ok=True)
-    terms = [value.strip().casefold() for value in topics.split(",") if value.strip()]
-    languages = {value.strip().casefold() for value in selected_languages.split(",") if value.strip()}
-    provider = {"wikipedia": wikipedia, "code-bulk": lambda: coding(languages), "image-guides": images}[mode]
+    reserve = 2 * 1024 ** 3
+    size = output.stat().st_size if output.exists() else 0
+    if size >= max_bytes:
+        return 0, size, "The collection already meets the storage cap. Raise the cap to add more."
+    if shutil.disk_usage(output.parent).free < reserve:
+        return 0, size, "The destination drive has less than 2 GiB free."
     with closing(sqlite3.connect(str(output) + ".index.sqlite")) as db, db:
         db.execute("CREATE TABLE IF NOT EXISTS seen (key BLOB PRIMARY KEY) WITHOUT ROWID")
         db.execute("CREATE TABLE IF NOT EXISTS state (id INTEGER PRIMARY KEY, offset INTEGER NOT NULL)")
@@ -107,51 +161,63 @@ def collect(output, mode, max_bytes, max_rows, topics="", selected_languages="")
         offset = checkpoint[0] if checkpoint and checkpoint[0] <= size else 0
         if offset == 0:
             db.execute("DELETE FROM seen")
+        complete_size = offset
         if size > offset:
             with output.open("rb") as previous:
                 previous.seek(offset)
                 for line in previous:
                     if not line.endswith(b"\n"):
-                        # Keep an incomplete record outside the searchable index.
-                        continue
+                        break
+                    complete_size += len(line)
                     try:
                         db.execute("INSERT OR IGNORE INTO seen VALUES (?)", (key_for(json.loads(line)),))
                     except (ValueError, KeyError, TypeError):
                         continue
-        if size >= max_bytes:
-            print(f"Collection already meets the selected limit ({size:,} bytes).", flush=True)
-            return 0, size
         added = 0
+        reason = "The source has no more matching, unique examples."
         with output.open("ab") as sink:
-            if size:
-                with output.open("rb") as existing:
-                    existing.seek(-1, 2)
-                    trailing = existing.read(1)
-                if trailing != b"\n":
-                    sink.write(b"\n")
-                    size += 1
-            for example in provider():
-                if terms and not any(term in (example["instruction"] + "\n" + example["output"]).casefold() for term in terms):
-                    continue
-                row = (json.dumps(example, ensure_ascii=False) + "\n").encode("utf-8")
-                if size + len(row) > max_bytes or (max_rows and added >= max_rows):
-                    break
-                result = db.execute("INSERT OR IGNORE INTO seen VALUES (?)", (key_for(example),))
-                if result.rowcount == 0:
-                    continue
-                sink.write(row)
-                size += len(row)
-                added += 1
-                if added % 256 == 0:
-                    sink.flush()
-                    db.execute("INSERT OR REPLACE INTO state VALUES (1, ?)", (size,))
-                    db.commit()
-                    print(f"Added {added:,} examples; collection uses {size / (1024 ** 2):,.1f} MiB.", flush=True)
-                    if shutil.disk_usage(output.parent).free < 2 * 1024 ** 3:
-                        print("Stopped collection to keep at least 2 GiB free.", flush=True)
+            if size > complete_size:
+                sink.truncate(complete_size)
+                size = complete_size
+            try:
+                for example in examples:
+                    key = key_for(example)
+                    if db.execute("SELECT 1 FROM seen WHERE key=?", (key,)).fetchone():
+                        continue
+                    row = (json.dumps(example, ensure_ascii=False) + "\n").encode("utf-8")
+                    if size + len(row) > max_bytes:
+                        reason = "The next unique example would exceed the storage cap."
                         break
-            sink.flush()
+                    db.execute("INSERT INTO seen VALUES (?)", (key,))
+                    sink.write(row)
+                    size += len(row)
+                    added += 1
+                    if max_rows and added >= max_rows:
+                        reason = "Reached the selected new-pair limit."
+                        break
+                    if added % 256 == 0:
+                        sink.flush()
+                        db.execute("INSERT OR REPLACE INTO state VALUES (1, ?)", (size,))
+                        db.commit()
+                        if shutil.disk_usage(output.parent).free < reserve:
+                            reason = "Stopped to keep at least 2 GiB free on the destination drive."
+                            break
+                        if added % 2048 == 0:
+                            print(f"Added {added:,} examples; saved {size / 1024 ** 3:.2f} GiB.", flush=True)
+            finally:
+                sink.flush()
         db.execute("INSERT OR REPLACE INTO state VALUES (1, ?)", (size,))
+    return added, size, reason
+
+
+def collect(output, mode, max_bytes, max_rows, topics="", selected_languages=""):
+    terms = [value.strip().casefold() for value in topics.split(",") if value.strip()]
+    languages = {value.strip().casefold() for value in selected_languages.split(",") if value.strip()}
+    provider = {"wikipedia": wikipedia, "code-bulk": lambda: coding(languages), "image-guides": images}[mode]
+    examples = (row for row in provider() if not terms or
+                any(term in (row["instruction"] + "\n" + row["output"]).casefold() for term in terms))
+    added, size, reason = append_examples(output, examples, max_bytes, max_rows)
+    print(f"{reason} Added {added:,} examples. Collection size: {size / 1024 ** 3:,.2f} GiB.", flush=True)
     return added, size
 
 
@@ -161,13 +227,12 @@ def main():
     parser.add_argument("--mode", choices=["wikipedia", "code-bulk", "image-guides"], required=True)
     parser.add_argument("--topics", default="")
     parser.add_argument("--languages", default="")
-    parser.add_argument("--limit", type=int, default=5000000)
+    parser.add_argument("--limit", type=int, default=0)
     parser.add_argument("--max-mib", type=int, default=10240)
     args = parser.parse_args()
     if args.limit < 0 or not 1 <= args.max_mib <= 102400:
         parser.error("Use a nonnegative pair limit (0 for unlimited) and 1–102,400 MiB.")
-    added, total = collect(args.output, args.mode, args.max_mib * 1024 ** 2, args.limit, args.topics, args.languages)
-    print(f"Added {added:,} examples. Collection size: {total / (1024 ** 2):,.1f} MiB.", flush=True)
+    collect(args.output, args.mode, args.max_mib * 1024 ** 2, args.limit, args.topics, args.languages)
 
 
 if __name__ == "__main__":
