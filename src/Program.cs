@@ -13,6 +13,25 @@ namespace ACTU
     public static class Program
     {
         private static Mutex SingleInstanceMutex;
+#if ACTU_DESIGN_PREVIEW
+        public static readonly bool DesignPreview = true;
+#else
+        public static readonly bool DesignPreview = false;
+#endif
+
+        private static void UsePreviewDirectories()
+        {
+            string root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ACTU-v7-preview");
+            LlamaEngine.AppDataDir = root;
+            LlamaEngine.EngineDir = Path.Combine(root, "llama-engine");
+            LlamaEngine.GgufDir = Path.Combine(root, "GGUF-Models");
+            LlamaEngine.ServerPort = 18081;
+            ForgeEngine.AgentsDir = Path.Combine(root, "Created-AIs");
+            ForgeEngine.VenvDir = Path.Combine(root, "trainer-venv");
+            ToolsAndMemory.KnowledgeDir = Path.Combine(root, "knowledge");
+            ToolsAndMemory.ChatsDir = Path.Combine(root, "Chats");
+            ToolsAndMemory.MemoryDir = Path.Combine(root, "Memories");
+        }
 
         private static void LogCrash(string where, Exception ex)
         {
@@ -94,11 +113,16 @@ namespace ACTU
             bool reset = args.Length == 1 && args[0] == "--reset-knowledge";
             string openPath = args.Length == 2 && args[0] == "--open" ? args[1] : null;
             bool createdNew;
-            SingleInstanceMutex = new Mutex(true, "ACTU_Native_WPF_SingleInstance_v4", out createdNew);
+            if (DesignPreview)
+            {
+                UsePreviewDirectories();
+                if (reset) { Environment.ExitCode = 2; return; }
+            }
+            SingleInstanceMutex = new Mutex(true, DesignPreview ? "ACTU_v7_design_preview" : "ACTU_Native_WPF_SingleInstance_v4", out createdNew);
             if (!createdNew)
             {
                 if (reset) { Environment.ExitCode = 2; return; }
-                if (openPath != null && ForwardOpenFile(openPath)) return;
+                if (!DesignPreview && openPath != null && ForwardOpenFile(openPath)) return;
                 MessageBox.Show("ACTU is already running! Check your Windows System Tray (bottom-right arrow) to open it.",
                     "ACTU Already Running", MessageBoxButton.OK, MessageBoxImage.Information);
                 return;
@@ -152,7 +176,7 @@ namespace ACTU
             WpfTheme.LoadInto(app);
             MainWindow win = new MainWindow();
             app.MainWindow = win;
-            ListenForOpenFiles(win);
+            if (!DesignPreview) ListenForOpenFiles(win);
             if (openPath != null) win.Dispatcher.BeginInvoke(new Action(delegate { win.OpenActuFile(openPath); }));
             app.Run(win);
         }

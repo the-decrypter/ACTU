@@ -144,7 +144,7 @@ namespace ACTU
             Button bSav = WpfTheme.Btn("Save Dataset", "PrimaryBtn"); bSav.Click += new RoutedEventHandler(delegate(object s, RoutedEventArgs e) { SaveDatasetGrid(); });
             hdrBtns.Children.Add(dsCountLbl); hdrBtns.Children.Add(bRef); hdrBtns.Children.Add(bDed); hdrBtns.Children.Add(bImp); hdrBtns.Children.Add(bExp); hdrBtns.Children.Add(bSav);
 
-            Border hdr = WpfTheme.SectionHeader("Verified Neural Training Dataset Studio (verified_dataset.jsonl)", hdrBtns);
+            Border hdr = WpfTheme.SectionHeader("Verified training examples", hdrBtns);
             DockPanel.SetDock(hdr, Dock.Top);
             root.Children.Add(hdr);
 
@@ -159,7 +159,7 @@ namespace ACTU
                 dsAddQ.Clear(); dsAddA.Clear();
                 SaveDatasetGrid();
             });
-            Grid addRow = WpfTheme.ThreeCol(WpfTheme.Field("Manual Instruction / Question", dsAddQ), WpfTheme.Field("Ideal Trained Output", dsAddA), addPairB, 10);
+            Grid addRow = WpfTheme.ThreeCol(WpfTheme.Field("Instruction or question", dsAddQ), WpfTheme.Field("Example answer", dsAddA), addPairB, 10);
             DockPanel.SetDock(addRow, Dock.Top);
             root.Children.Add(addRow);
             dsSearchBox = new TextBox { Margin = new Thickness(0, 0, 0, 8) };
@@ -175,7 +175,7 @@ namespace ACTU
                     dsGrid.ItemsSource = flt;
                 }
             });
-            StackPanel sf = WpfTheme.Field("Live Filter / Search Training Pairs", dsSearchBox);
+            StackPanel sf = WpfTheme.Field("Search training pairs", dsSearchBox);
             DockPanel.SetDock(sf, Dock.Top);
             root.Children.Add(sf);
 
@@ -326,9 +326,9 @@ namespace ACTU
             DockPanel root = new DockPanel { Margin = new Thickness(18, 14, 18, 16) };
 
             StackPanel top = new StackPanel();
-            top.Children.Add(WpfTheme.SectionHeader("Side-by-Side A/B Model Battle & Auto-Judge", null));
+            top.Children.Add(WpfTheme.SectionHeader("Compare two models", null));
             aM1 = new ComboBox(); aM2 = new ComboBox(); aJudge = new ComboBox();
-            top.Children.Add(WpfTheme.ThreeCol(WpfTheme.Field("Contender A", aM1), WpfTheme.Field("Contender B", aM2), WpfTheme.Field("Judge AI", aJudge), 10));
+            top.Children.Add(WpfTheme.ThreeCol(WpfTheme.Field("Model A", aM1), WpfTheme.Field("Model B", aM2), WpfTheme.Field("Evaluator model", aJudge), 10));
 
             DockPanel pRow = new DockPanel { Margin = new Thickness(0, 0, 0, 10) };
             aJudgeBtn = WpfTheme.Btn("Auto-Judge", "OkBtn"); aJudgeBtn.IsEnabled = false; aJudgeBtn.Margin = new Thickness(6, 0, 0, 0);
@@ -338,12 +338,12 @@ namespace ACTU
             DockPanel.SetDock(aJudgeBtn, Dock.Right); DockPanel.SetDock(aRunBtn, Dock.Right);
             aPrompt = new TextBox();
             pRow.Children.Add(aJudgeBtn); pRow.Children.Add(aRunBtn); pRow.Children.Add(aPrompt);
-            top.Children.Add(WpfTheme.Field("Battle Prompt", pRow));
+            top.Children.Add(WpfTheme.Field("Shared prompt", pRow));
             DockPanel.SetDock(top, Dock.Top);
             root.Children.Add(top);
 
             StackPanel bot = new StackPanel { Margin = new Thickness(0, 10, 0, 0) };
-            bot.Children.Add(WpfTheme.SectionHeader("Judge Verdict", null));
+            bot.Children.Add(WpfTheme.SectionHeader("Evaluation", null));
             aVerdict = WpfTheme.ConsoleBox(110); aVerdict.Height = 115; aVerdict.Text = "Run a battle, then click Auto-Judge to score both models 1-10.";
             bot.Children.Add(aVerdict);
             DockPanel.SetDock(bot, Dock.Bottom);
@@ -421,9 +421,6 @@ namespace ACTU
         // =============================================================
         private void BuildModule06Vault()
         {
-            Grid split = new Grid();
-            split.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.1, GridUnitType.Star) });
-            split.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(0.9, GridUnitType.Star) });
 
             Border lBd = new Border { BorderThickness = new Thickness(0, 0, 1, 0), Padding = new Thickness(18, 14, 18, 16) };
             lBd.SetResourceReference(Border.BorderBrushProperty, "LineBrush");
@@ -436,7 +433,7 @@ namespace ACTU
                 string f = PickFile("GGUF Models (*.gguf)|*.gguf");
                 if (!string.IsNullOrEmpty(f)) { File.Copy(f, Path.Combine(LlamaEngine.GgufDir, Path.GetFileName(f)), true); RefreshAllDropdowns(); }
             });
-            topCat.Children.Add(WpfTheme.SectionHeader("Free Zero-Account GGUF Catalog", impB));
+            topCat.Children.Add(WpfTheme.SectionHeader("Model catalog", impB));
 
             vCatGrid = new DataGrid { Height = 210, IsReadOnly = true };
             vCatGrid.Columns.Add(Col("TIER", "Tier", 1.8, true));
@@ -465,8 +462,8 @@ namespace ACTU
             DockPanel.SetDock(dirUrlBtn, Dock.Right);
             vDirectUrlBox = new TextBox();
             dirUrlRow.Children.Add(dirUrlBtn); dirUrlRow.Children.Add(vDirectUrlBox);
-            topCat.Children.Add(WpfTheme.Field("Or Paste Any Direct Hugging Face .GGUF URL (Zero Account)", dirUrlRow));
-            topCat.Children.Add(WpfTheme.SectionHeader("Installed Local GGUF Files on Disk", null));
+            topCat.Children.Add(WpfTheme.Field("Download from a direct Hugging Face GGUF link", dirUrlRow));
+            topCat.Children.Add(WpfTheme.SectionHeader("Installed GGUF models", null));
             DockPanel.SetDock(topCat, Dock.Top);
             left.Children.Add(topCat);
 
@@ -490,7 +487,7 @@ namespace ACTU
             // Right HF Search + Download Meter
             DockPanel right = new DockPanel { Margin = new Thickness(18, 14, 18, 16) };
             StackPanel rTop = new StackPanel();
-            rTop.Children.Add(WpfTheme.SectionHeader("Live Hugging Face GGUF Search (No Account)", null));
+            rTop.Children.Add(WpfTheme.SectionHeader("Search Hugging Face for GGUF models", null));
             DockPanel sRow = new DockPanel { Margin = new Thickness(0, 0, 0, 10) };
             Button hfB = WpfTheme.Btn("Search HF", "PrimaryBtn"); hfB.Margin = new Thickness(6, 0, 0, 0);
             hfB.Click += new RoutedEventHandler(delegate(object s, RoutedEventArgs e)
@@ -528,9 +525,8 @@ namespace ACTU
             vDlLog = WpfTheme.ConsoleBox(180); vDlLog.Text = "All GGUF downloads are 100% free forever and require zero accounts.";
             right.Children.Add(vDlLog);
 
-            Grid.SetColumn(lBd, 0); Grid.SetColumn(right, 1);
-            split.Children.Add(lBd); split.Children.Add(right);
-            RegisterModule("06", split);
+            lBd.BorderThickness = new Thickness(0);
+            RegisterTabbedWorkspace("06", new[] { "Catalog", "Search online" }, lBd, right);
         }
 
         private void StartGgufDownload(string url, string fileName)
@@ -556,14 +552,11 @@ namespace ACTU
         // =============================================================
         private void BuildModule07Rag()
         {
-            Grid split = new Grid();
-            split.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            split.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
             Border lBd = new Border { BorderThickness = new Thickness(0, 0, 1, 0), Padding = new Thickness(18, 14, 18, 16) };
             lBd.SetResourceReference(Border.BorderBrushProperty, "LineBrush");
             StackPanel left = new StackPanel();
-            left.Children.Add(WpfTheme.SectionHeader("Index Local Files, Codebases or Notes", null));
+            left.Children.Add(WpfTheme.SectionHeader("Add reference material", null));
             kName = new TextBox { Text = "ProjectDocs" };
             left.Children.Add(WpfTheme.Field("Collection Name", kName));
 
@@ -576,8 +569,8 @@ namespace ACTU
 
             kNoteTitle = new TextBox { Text = "reference_note" };
             kNoteBody = new TextBox { AcceptsReturn = true, Height = 140, TextWrapping = TextWrapping.Wrap, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
-            left.Children.Add(WpfTheme.Field("Or Paste Reference Note Title", kNoteTitle));
-            left.Children.Add(WpfTheme.Field("Reference Note Body", kNoteBody));
+            left.Children.Add(WpfTheme.Field("Note title", kNoteTitle));
+            left.Children.Add(WpfTheme.Field("Note text", kNoteBody));
 
             Button idxB = WpfTheme.Btn("Index Into Collection", "PrimaryBtn"); idxB.Padding = new Thickness(12, 9, 12, 9);
             idxB.Click += new RoutedEventHandler(delegate(object s, RoutedEventArgs e)
@@ -607,7 +600,7 @@ namespace ACTU
                 if (r != null) { string dir = Path.Combine(ResearchEngine.ImportedKnowledgeDir, r.Name); if (Directory.Exists(dir)) Directory.Delete(dir, true); RefreshKnowledgeUi(); }
             });
             rTop.Children.Add(delK);
-            rTop.Children.Add(WpfTheme.SectionHeader("Test Offline RAG Retrieval", null));
+            rTop.Children.Add(WpfTheme.SectionHeader("Test knowledge search", null));
             DockPanel qRow = new DockPanel { Margin = new Thickness(0, 0, 0, 8) };
             Button qBtn = WpfTheme.Btn("Query", "PrimaryBtn"); qBtn.Margin = new Thickness(6, 0, 0, 0);
             qBtn.Click += new RoutedEventHandler(delegate(object s, RoutedEventArgs e)
@@ -625,9 +618,8 @@ namespace ACTU
             kTestOut = WpfTheme.ConsoleBox(180); kTestOut.Text = "Query matches appear here.";
             right.Children.Add(kTestOut);
 
-            Grid.SetColumn(lBd, 0); Grid.SetColumn(right, 1);
-            split.Children.Add(lBd); split.Children.Add(right);
-            RegisterModule("07", split);
+            lBd.BorderThickness = new Thickness(0);
+            RegisterTabbedWorkspace("07", new[] { "Add references", "Collections and search" }, lBd, right);
         }
 
         protected void RefreshKnowledgeUi()
@@ -653,19 +645,16 @@ namespace ACTU
         // =============================================================
         private void BuildModule08TestLab()
         {
-            Grid split = new Grid();
-            split.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(0.45, GridUnitType.Star) });
-            split.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(0.55, GridUnitType.Star) });
 
             Border lBd = new Border { BorderThickness = new Thickness(0, 0, 1, 0), Padding = new Thickness(18, 14, 18, 16) };
             lBd.SetResourceReference(Border.BorderBrushProperty, "LineBrush");
             DockPanel left = new DockPanel();
             StackPanel lTop = new StackPanel();
-            lTop.Children.Add(WpfTheme.SectionHeader("Identity & Compliance Test Suite", null));
+            lTop.Children.Add(WpfTheme.SectionHeader("Model tests", null));
             lAgentCombo = new ComboBox();
-            lRunBtn = WpfTheme.Btn("Run All Compliance Tests", "PrimaryBtn"); lRunBtn.Margin = new Thickness(0, 0, 0, 8); lRunBtn.VerticalAlignment = VerticalAlignment.Bottom;
-            lRunBtn.Click += new RoutedEventHandler(delegate(object s, RoutedEventArgs e) { RunComplianceLab(); });
-            lTop.Children.Add(WpfTheme.TwoCol(WpfTheme.Field("Target Trained AI", lAgentCombo), lRunBtn, 10));
+            lRunBtn = WpfTheme.Btn("Run tests", "PrimaryBtn"); lRunBtn.Margin = new Thickness(0, 0, 0, 8); lRunBtn.VerticalAlignment = VerticalAlignment.Bottom;
+            lRunBtn.Click += new RoutedEventHandler(delegate(object s, RoutedEventArgs e) { if (LoadedAgents.Count > 0) ShowWorkspaceView("08", 1); RunComplianceLab(); });
+            lTop.Children.Add(WpfTheme.TwoCol(WpfTheme.Field("Model to test", lAgentCombo), lRunBtn, 10));
             DockPanel.SetDock(lTop, Dock.Top);
             left.Children.Add(lTop);
 
@@ -678,14 +667,13 @@ namespace ACTU
             lBd.Child = left;
 
             DockPanel right = new DockPanel { Margin = new Thickness(18, 14, 18, 16) };
-            Border rh = WpfTheme.SectionHeader("Evaluation Results & Identity Pass/Fail", null);
+            Border rh = WpfTheme.SectionHeader("Test results", null);
             DockPanel.SetDock(rh, Dock.Top); right.Children.Add(rh);
             lOutBox = WpfTheme.ConsoleBox(360); lOutBox.Text = "Click Run All Compliance Tests to verify your newly trained weights know their exact custom identity and obey every Good/Bad rule.";
             right.Children.Add(lOutBox);
 
-            Grid.SetColumn(lBd, 0); Grid.SetColumn(right, 1);
-            split.Children.Add(lBd); split.Children.Add(right);
-            RegisterModule("08", split);
+            lBd.BorderThickness = new Thickness(0);
+            RegisterTabbedWorkspace("08", new[] { "Set up a test", "Results" }, lBd, right);
         }
 
         private void RunComplianceLab()
@@ -740,7 +728,7 @@ namespace ACTU
             hAutoChk = new CheckBox { Content = "Auto-Poll (3s)", VerticalAlignment = VerticalAlignment.Center };
             hAutoChk.Checked += new RoutedEventHandler(delegate(object s, RoutedEventArgs e) { ToggleHwAuto(true); });
             hAutoChk.Unchecked += new RoutedEventHandler(delegate(object s, RoutedEventArgs e) { ToggleHwAuto(false); });
-            top.Children.Add(WpfTheme.SectionHeader("Universal Hardware Detection & Skip-If-Installed Setup", hAutoChk));
+            top.Children.Add(WpfTheme.SectionHeader("Hardware and dependencies", hAutoChk));
 
             Border recBd = new Border { BorderThickness = new Thickness(1), Padding = new Thickness(12, 8, 12, 8), Margin = new Thickness(0, 0, 0, 10) };
             recBd.SetResourceReference(Border.BackgroundProperty, "SurfaceBrush");
@@ -885,7 +873,7 @@ namespace ACTU
         {
             DockPanel root = new DockPanel { Margin = new Thickness(18, 14, 18, 16) };
             StackPanel top = new StackPanel();
-            top.Children.Add(WpfTheme.SectionHeader("Guided RTX / Ampere Tensor Core Unlock & UEFI Bootable USB Builder", null));
+            top.Children.Add(WpfTheme.SectionHeader("NVIDIA diagnostics and recovery USB", null));
 
             Border warn = new Border { BorderThickness = new Thickness(1), Padding = new Thickness(12, 9, 12, 9), Margin = new Thickness(0, 0, 0, 10) };
             warn.SetResourceReference(Border.BackgroundProperty, "WarnSoftBrush");
@@ -910,7 +898,7 @@ namespace ACTU
             DockPanel.SetDock(refUsb, Dock.Right);
             uUsbCombo = new ComboBox();
             usbRow.Children.Add(refUsb); usbRow.Children.Add(uUsbCombo);
-            top.Children.Add(WpfTheme.Field("Select Removable USB Drive (Internal SSDs are blocked for safety)", usbRow));
+            top.Children.Add(WpfTheme.Field("Removable USB drive", usbRow));
 
             // Exact 6-Step Guided Workflow Buttons
             WrapPanel stepBtns = new WrapPanel { Margin = new Thickness(0, 0, 0, 10) };
@@ -1012,6 +1000,11 @@ namespace ACTU
 
         private void CheckReleases(bool manual)
         {
+            if (Program.DesignPreview)
+            {
+                if (manual) upLogBox.Text = "This is a local design preview. Updates are available in the installed version of ACTU.";
+                return;
+            }
             if (CheckingReleases || DateTime.UtcNow < NextReleaseCheckUtc) return;
             string repo = AutoUpdater.GetConfiguredRepo();
             CheckingReleases = true;
@@ -1037,7 +1030,7 @@ namespace ACTU
         {
             DockPanel root = new DockPanel { Margin = new Thickness(18, 14, 18, 16) };
             StackPanel top = new StackPanel();
-            top.Children.Add(WpfTheme.SectionHeader("GitHub Releases Auto-Updater (Installed: ACTU v" + Theme.AppVersion + ")", null));
+            top.Children.Add(WpfTheme.SectionHeader("Updates (installed version " + Theme.AppVersion + ")", null));
 
             CheckBox launchCheck = new CheckBox { Content = "Check for updates on launch", IsChecked = UserSettings.CheckForUpdatesAtLaunch };
             CheckBox defaultNative = new CheckBox { Content = "Open Train New AI in ACTU Native mode", IsChecked = UserSettings.DefaultNativeTraining };
@@ -1068,7 +1061,7 @@ namespace ACTU
             top.Children.Add(launchCheck);
             top.Children.Add(defaultNative);
             top.Children.Add(warmNative);
-            top.Children.Add(WpfTheme.Field("Default public dataset size", datasetDefault));
+            top.Children.Add(WpfTheme.Field("Default public pair limit", datasetDefault));
             top.Children.Add(saveSettings);
 
             DockPanel row = new DockPanel { Margin = new Thickness(0, 0, 0, 12) };
@@ -1114,14 +1107,11 @@ namespace ACTU
         // =============================================================
         private void BuildModule12ApiServer()
         {
-            Grid split = new Grid();
-            split.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(0.95, GridUnitType.Star) });
-            split.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.05, GridUnitType.Star) });
 
             Border lBd = new Border { BorderThickness = new Thickness(0, 0, 1, 0), Padding = new Thickness(18, 14, 18, 16) };
             lBd.SetResourceReference(Border.BorderBrushProperty, "LineBrush");
             StackPanel left = new StackPanel();
-            left.Children.Add(WpfTheme.SectionHeader("OpenAI-Compatible Local API Gateway", null));
+            left.Children.Add(WpfTheme.SectionHeader("Local API", null));
 
             TextBlock info = new TextBlock { Text = "Expose ALL of your trained ACTU AIs (with trained LoRA weights, self-identity & memory) as a local OpenAI-compatible API for VS Code (Continue/Cline), Cursor, Open WebUI, Discord bots, or Python -- 100% free & offline.", TextWrapping = TextWrapping.Wrap, FontSize = 12, Margin = new Thickness(0, 0, 0, 12) };
             info.SetResourceReference(TextBlock.ForegroundProperty, "MutedBrush");
@@ -1129,7 +1119,7 @@ namespace ACTU
 
             apiPortBox = new TextBox { Text = "11440", FontFamily = WpfTheme.FontMono };
             apiWebChk = new CheckBox { Content = "Auto-inject Live Web Search for API requests", IsChecked = false, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(0, 0, 0, 12) };
-            left.Children.Add(WpfTheme.TwoCol(WpfTheme.Field("Local API Port", apiPortBox), apiWebChk, 12));
+            left.Children.Add(WpfTheme.TwoCol(WpfTheme.Field("Port", apiPortBox), apiWebChk, 12));
 
             apiToggleBtn = WpfTheme.Btn("START LOCAL API SERVER", "PrimaryBtn"); apiToggleBtn.Padding = new Thickness(14, 10, 14, 10); apiToggleBtn.Margin = new Thickness(0, 0, 0, 10);
             apiToggleBtn.Click += new RoutedEventHandler(delegate(object s, RoutedEventArgs e)
@@ -1146,7 +1136,7 @@ namespace ACTU
             apiReqLbl.SetResourceReference(TextBlock.ForegroundProperty, "MutedBrush");
             left.Children.Add(apiStatusLbl); left.Children.Add(apiReqLbl);
 
-            left.Children.Add(WpfTheme.SectionHeader("Client Snippet (Python / VS Code / curl)", null));
+            left.Children.Add(WpfTheme.SectionHeader("Client examples", null));
             apiSnippetBox = WpfTheme.ConsoleBox(200); apiSnippetBox.Height = 230;
             apiSnippetBox.Text =
                 "from openai import OpenAI\n" +
@@ -1163,13 +1153,12 @@ namespace ACTU
             lBd.Child = left;
 
             DockPanel right = new DockPanel { Margin = new Thickness(18, 14, 18, 16) };
-            Border rh = WpfTheme.SectionHeader("Live API Traffic Monitor", null); DockPanel.SetDock(rh, Dock.Top); right.Children.Add(rh);
+            Border rh = WpfTheme.SectionHeader("Recent requests", null); DockPanel.SetDock(rh, Dock.Top); right.Children.Add(rh);
             apiLogBox = WpfTheme.ConsoleBox(360); apiLogBox.Text = "API server idle.";
             right.Children.Add(apiLogBox);
 
-            Grid.SetColumn(lBd, 0); Grid.SetColumn(right, 1);
-            split.Children.Add(lBd); split.Children.Add(right);
-            RegisterModule("12", split);
+            lBd.BorderThickness = new Thickness(0);
+            RegisterTabbedWorkspace("12", new[] { "Connection settings", "Request activity" }, lBd, right);
         }
 
         protected void RefreshApiServerUi()
@@ -1194,7 +1183,7 @@ namespace ACTU
         {
             DockPanel root = new DockPanel { Margin = new Thickness(18, 14, 18, 16) };
             StackPanel top = new StackPanel();
-            top.Children.Add(WpfTheme.SectionHeader("Multi-Agent Crew & Autonomous Debate Studio", null));
+            top.Children.Add(WpfTheme.SectionHeader("Agent Crew", null));
 
             crewA1 = new ComboBox(); crewA2 = new ComboBox(); crewA3 = new ComboBox();
             crewRole1 = new TextBox { Text = "Lead Architect (Designs concrete plan & code)" };
@@ -1220,7 +1209,7 @@ namespace ACTU
             crewRunBtn.Click += new RoutedEventHandler(delegate(object s, RoutedEventArgs e) { RunMultiAgentCrew(); });
             DockPanel.SetDock(expCrew, Dock.Right); DockPanel.SetDock(crewRunBtn, Dock.Right);
             crewPrompt = new TextBox(); pRow.Children.Add(expCrew); pRow.Children.Add(crewRunBtn); pRow.Children.Add(crewPrompt);
-            top.Children.Add(WpfTheme.Field("Mission / Problem for Your AI Crew", pRow));
+            top.Children.Add(WpfTheme.Field("Task for your crew", pRow));
             DockPanel.SetDock(top, Dock.Top); root.Children.Add(top);
 
             crewOutBox = WpfTheme.ConsoleBox(300); crewOutBox.Text = "Give your trained AIs a hard engineering task or debate question above and click RUN MULTI-AGENT CREW.";
@@ -1274,9 +1263,6 @@ namespace ACTU
         // =============================================================
         private void BuildModule14Toolbox()
         {
-            Grid split = new Grid();
-            split.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            split.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
             // Left: Token Counter + VRAM Calculator + Binary GGUF Header Inspector
             Border lBd = new Border { BorderThickness = new Thickness(0, 0, 1, 0) };
@@ -1284,7 +1270,7 @@ namespace ACTU
             ScrollViewer lSc = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Padding = new Thickness(18, 14, 18, 16) };
             StackPanel left = new StackPanel();
 
-            left.Children.Add(WpfTheme.SectionHeader("Live Token Counter & GPU VRAM Calculator", null));
+            left.Children.Add(WpfTheme.SectionHeader("Token and GPU memory estimates", null));
             tbTokInput = new TextBox { AcceptsReturn = true, Height = 84, TextWrapping = TextWrapping.Wrap, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
             tbTokStats = new TextBlock { Text = "Tokens: ~0  |  Words: 0  |  Chars: 0", FontFamily = WpfTheme.FontMono, FontSize = 11.5, Margin = new Thickness(0, 4, 0, 10) };
             tbTokStats.SetResourceReference(TextBlock.ForegroundProperty, "SignalBrush");
@@ -1296,7 +1282,7 @@ namespace ACTU
                 int toks = (int)Math.Ceiling(chars / 3.8);
                 tbTokStats.Text = "Estimated Tokens: ~" + toks + "  |  Words: " + words + "  |  Chars: " + chars;
             });
-            left.Children.Add(WpfTheme.Field("Paste Prompt / Document to Count Tokens", tbTokInput));
+            left.Children.Add(WpfTheme.Field("Text to count", tbTokInput));
             left.Children.Add(tbTokStats);
 
             tbVramParams = MakeCombo(new string[] { "0.5B", "1.5B", "3B", "4B", "7B", "8B", "14B", "32B", "70B" }, 4);
@@ -1321,7 +1307,7 @@ namespace ACTU
             left.Children.Add(tbVramEst);
             calcVram();
 
-            left.Children.Add(WpfTheme.SectionHeader("Binary GGUF Header & Metadata Inspector", null));
+            left.Children.Add(WpfTheme.SectionHeader("GGUF model inspector", null));
             DockPanel gRow = new DockPanel { Margin = new Thickness(0, 0, 0, 8) };
             Button gInsp = WpfTheme.Btn("Inspect", "PrimaryBtn"); gInsp.Margin = new Thickness(6, 0, 0, 0);
             gInsp.Click += new RoutedEventHandler(delegate(object s, RoutedEventArgs e) { tbGgufOut.Text = LlamaEngine.InspectGgufHeader(tbGgufPath.Text.Trim()); });
@@ -1352,7 +1338,7 @@ namespace ACTU
                 }));
             });
             spBtns.Children.Add(tbScratchLang); spBtns.Children.Add(runSc);
-            rTop.Children.Add(WpfTheme.SectionHeader("Quick Local Python / PowerShell Scratchpad", spBtns));
+            rTop.Children.Add(WpfTheme.SectionHeader("Python and PowerShell scratchpad", spBtns));
             tbScratchCode = new TextBox
             {
                 AcceptsReturn = true, AcceptsTab = true, Height = 260, FontFamily = WpfTheme.FontMono, FontSize = 12,
@@ -1366,9 +1352,8 @@ namespace ACTU
             tbScratchOut = WpfTheme.ConsoleBox(220); tbScratchOut.Text = "Click Run Script to execute locally.";
             right.Children.Add(tbScratchOut);
 
-            Grid.SetColumn(lBd, 0); Grid.SetColumn(right, 1);
-            split.Children.Add(lBd); split.Children.Add(right);
-            RegisterModule("14", split);
+            lBd.BorderThickness = new Thickness(0);
+            RegisterTabbedWorkspace("14", new[] { "Model tools", "Code scratchpad" }, lBd, right);
         }
 
         // =============================================================

@@ -98,6 +98,21 @@ namespace ACTU
 
         public static string FindLlamaServerExe()
         {
+            try
+            {
+                string marker = Path.Combine(EngineDir, "setup-engine.txt");
+                if (File.Exists(marker))
+                {
+                    string folder = File.ReadAllText(marker).Trim();
+                    if (Regex.IsMatch(folder, @"^setup-(cuda|vulkan|cpu)-[0-9a-f]{32}$"))
+                    {
+                        string installed = Path.Combine(EngineDir, folder, "llama-server.exe");
+                        if (File.Exists(installed)) return installed;
+                    }
+                }
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
             string local = Path.Combine(EngineDir, "llama-server.exe");
             if (File.Exists(local)) return local;
             if (Directory.Exists(EngineDir))
@@ -207,6 +222,7 @@ namespace ACTU
                     {
                         if (log != null) log("  Falling back to winget install ggml.llamacpp...");
                         HardwareEngine.RunProcessStreaming("winget", "install -e --id ggml.llamacpp --accept-package-agreements --accept-source-agreements --silent", log);
+                        if (forceReinstall) File.Delete(Path.Combine(EngineDir, "setup-engine.txt"));
                         return !string.IsNullOrEmpty(FindLlamaServerExe());
                     }
 

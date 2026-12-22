@@ -28,7 +28,7 @@ namespace ACTU
         protected Grid ModuleHost;
 
         // Topbar & Rail Readouts
-        protected TextBlock TopCodeLbl, TopTitleLbl, TopActiveLbl, TopSpeedLbl;
+        protected TextBlock TopCodeLbl, TopActiveLbl, TopSpeedLbl;
         protected TextBlock RailStatusLbl, RailVramLbl, NavTrainBadge, NavResBadge, NavDsBadge, NavUpdBadge, NavApiBadge;
         protected Border RailLed, RailVramOuter, RailVramFill;
         protected Button ThemeToggleBtn;
@@ -102,11 +102,13 @@ namespace ACTU
 
         public MainWindow()
         {
-            this.Title = Theme.AppName + " -- " + Theme.AppFullName + " v" + Theme.AppVersion;
-            this.Width = 1440;
-            this.Height = 900;
-            this.MinWidth = 1080;
-            this.MinHeight = 700;
+            this.Title = Program.DesignPreview ? "ACTU v7 - Design preview" : "ACTU v" + Theme.AppVersion;
+            Rect workArea = SystemParameters.WorkArea;
+            this.MinWidth = Math.Min(1000, workArea.Width);
+            this.MinHeight = Math.Min(600, workArea.Height);
+            this.Width = Math.Min(1320, Math.Max(this.MinWidth, workArea.Width - 24));
+            this.Height = Math.Min(790, Math.Max(this.MinHeight, workArea.Height - 24));
+            this.UseLayoutRounding = true;
             this.WindowStartupLocation = WindowStartupLocation.CenterScreen;
             this.SetResourceReference(Window.BackgroundProperty, "BgBrush");
             this.SetResourceReference(Window.ForegroundProperty, "InkBrush");
@@ -129,6 +131,7 @@ namespace ACTU
             this.Closed += delegate { Application.Current.Shutdown(); };
             this.PreviewKeyDown += new KeyEventHandler(OnWindowKeyDown);
 
+            WpfTheme.SetThemeMode(Application.Current, null, true);
             SetupTray();
             BuildRootShell();
             BuildModule01Train();
@@ -145,9 +148,10 @@ namespace ACTU
             BuildModule12ApiServer();
             BuildModule13MultiAgent();
             BuildModule14Toolbox();
+            BuildDashboardPages();
             RegisterPaletteCommands();
 
-            SwitchModule("01", "Teacher-to-Student Neural Trainer");
+            SwitchModule("home", "Home");
 
             UiPollTimer = new DispatcherTimer();
             UiPollTimer.Interval = TimeSpan.FromMilliseconds(850);
@@ -239,9 +243,10 @@ namespace ACTU
         private void BuildRootShell()
         {
             Grid rootLayer = new Grid();
+            rootLayer.SetResourceReference(Grid.BackgroundProperty, "BgBrush");
 
             Grid shell = new Grid();
-            shell.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(224) });
+            shell.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(228) });
             shell.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
             // LEFT RAIL
@@ -251,35 +256,11 @@ namespace ACTU
 
             DockPanel railDock = new DockPanel();
 
-            // Rail Brand Header
-            Border rHead = new Border { Height = 48, BorderThickness = new Thickness(0, 0, 0, 1), Padding = new Thickness(14, 0, 14, 0) };
-            rHead.SetResourceReference(Border.BorderBrushProperty, "LineBrush");
-            StackPanel brandRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-
-            // Geometric ACTU mark (native vector Canvas!)
-            Border markBox = new Border { Width = 24, Height = 24, BorderThickness = new Thickness(1), Margin = new Thickness(0, 0, 10, 0) };
-            markBox.SetResourceReference(Border.BackgroundProperty, "WellBrush");
-            markBox.SetResourceReference(Border.BorderBrushProperty, "LineStrongBrush");
-            Canvas logo = new Canvas { Width = 14, Height = 14 };
-            Action<double, double, double, double> addBar = delegate(double x, double y, double w, double h)
-            {
-                Rectangle r = new Rectangle { Width = w, Height = h };
-                r.SetResourceReference(Shape.FillProperty, "SignalBrush");
-                Canvas.SetLeft(r, x); Canvas.SetTop(r, y); logo.Children.Add(r);
-            };
-            addBar(1, 1, 12, 2.5); addBar(1, 1, 2.6, 12); addBar(10.4, 1, 2.6, 12); addBar(1, 6.5, 12, 2.3);
-            markBox.Child = logo;
-
-            StackPanel brandTxt = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-            TextBlock bt1 = new TextBlock { Text = "ACTU", FontFamily = WpfTheme.FontDisplay, FontSize = 15, FontWeight = FontWeights.Bold };
-            bt1.SetResourceReference(TextBlock.ForegroundProperty, "InkBrush");
-            TextBlock bt2 = new TextBlock { Text = "v" + Theme.AppVersion, FontFamily = WpfTheme.FontMono, FontSize = 9.5 };
-            bt2.SetResourceReference(TextBlock.ForegroundProperty, "MutedBrush");
-            brandTxt.Children.Add(bt1); brandTxt.Children.Add(bt2);
-            brandRow.Children.Add(markBox); brandRow.Children.Add(brandTxt);
-            rHead.Child = brandRow;
-            DockPanel.SetDock(rHead, Dock.Top);
-            railDock.Children.Add(rHead);
+            StackPanel brand = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(27, 29, 12, 26) };
+            brand.Children.Add(BrandMark(42));
+            brand.Children.Add(DashboardText("ACTU v7", 20, "InkBrush", true, new Thickness(14, 6, 0, 0)));
+            DockPanel.SetDock(brand, Dock.Top);
+            railDock.Children.Add(brand);
 
             // Rail Footer (Live Engine + VRAM + Theme + Ctrl+K)
             Border rFoot = new Border { BorderThickness = new Thickness(0, 1, 0, 0), Padding = new Thickness(12, 10, 12, 10) };
@@ -322,32 +303,25 @@ namespace ACTU
             rfStack.Children.Add(WpfTheme.TwoCol(ThemeToggleBtn, cmdBtn, 6));
             rFoot.Child = rfStack;
             DockPanel.SetDock(rFoot, Dock.Bottom);
+            rFoot.Visibility = Visibility.Collapsed;
             railDock.Children.Add(rFoot);
 
             // Rail Nav Items
             ScrollViewer navScroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
             StackPanel navStack = new StackPanel { Margin = new Thickness(0, 6, 0, 6) };
 
-            AddNavGroup(navStack, "Create & Learn");
-            NavTrainBadge = AddNavItem(navStack, "01", "Train New AI", "Teacher-to-Student Neural Trainer", "QLoRA");
-            NavResBadge   = AddNavItem(navStack, "02", "Knowledge Scraper", "14-Source Omniscient English Knowledge Harvester (knowledge\\)", "0");
-            AddNavItem(navStack, "03", "Workbench", "Chat, Tools & Code Sandbox Workbench", "^3");
-            NavDsBadge    = AddNavItem(navStack, "04", "Dataset Studio", "Verified Neural Training Dataset Studio", "0");
-
-            AddNavGroup(navStack, "Benchmark & Assets");
-            AddNavItem(navStack, "05", "A/B Arena", "Side-by-Side Model Arena & Judge", "^5");
-            AddNavItem(navStack, "06", "Model Vault", "Free Zero-Account GGUF & HF Vault", "FREE");
-            AddNavItem(navStack, "07", "Knowledge RAG", "Offline Local Document RAG Vault", "^7");
-            AddNavItem(navStack, "08", "Test Lab", "Identity & Compliance Test Lab", "^8");
-
-            AddNavGroup(navStack, "System & Hardware");
-            AddNavItem(navStack, "09", "Hardware", "Universal PC Specs & Skip-If-Installed Deps", "^9");
-            AddNavItem(navStack, "10", "GPU Unlock", "Guided RTX / Ampere Tensor Unlock & USB", "RTX");
-            NavUpdBadge   = AddNavItem(navStack, "11", "Settings & Updates", "GitHub Releases Auto-Updater & Legacy Cleaner", "v" + Theme.AppVersion);
-            AddNavGroup(navStack, "Pro Tools");
-            NavApiBadge   = AddNavItem(navStack, "12", "Local API", "OpenAI-Compatible Local API Gateway", "OFF");
-            AddNavItem(navStack, "13", "Agent Crew", "Multi-Agent Debate & Collaboration Studio", "CREW");
-            AddNavItem(navStack, "14", "Toolbox", "GGUF Inspector, Token/VRAM Calc & Scratchpad", "PRO");
+            navStack.Margin = new Thickness(16, 4, 14, 12);
+            AddNavItem(navStack, "home", "Home", "Home", "");
+            AddNavItem(navStack, "06", "Browse", "Browse models", "");
+            NavUpdBadge = AddNavItem(navStack, "11", "Settings", "Settings & updates", "");
+            AddNavGroup(navStack, "Files");
+            AddNavItem(navStack, "models", "Models", "Your models", "");
+            AddNavItem(navStack, "07", "Knowledge", "Knowledge", "");
+            AddNavItem(navStack, "more", "More", "More tools", "");
+            NavTrainBadge = new TextBlock();
+            NavResBadge = new TextBlock();
+            NavDsBadge = new TextBlock();
+            NavApiBadge = new TextBlock();
 
             navScroll.Content = navStack;
             railDock.Children.Add(navScroll);
@@ -356,38 +330,25 @@ namespace ACTU
             // RIGHT MAIN COLUMN (Topbar + Module Host)
             DockPanel mainDock = new DockPanel();
 
-            Border topBar = new Border { Height = 48, BorderThickness = new Thickness(0, 0, 0, 1), Padding = new Thickness(18, 0, 18, 0) };
-            topBar.SetResourceReference(Border.BackgroundProperty, "SurfaceBrush");
-            topBar.SetResourceReference(Border.BorderBrushProperty, "LineBrush");
-
-            DockPanel tbDock = new DockPanel { LastChildFill = false };
-            StackPanel tbLeft = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-            TopCodeLbl = new TextBlock { Text = "01", FontFamily = WpfTheme.FontMono, FontSize = 12, FontWeight = FontWeights.Bold, Margin = new Thickness(0, 0, 10, 0), VerticalAlignment = VerticalAlignment.Center };
-            TopCodeLbl.SetResourceReference(TextBlock.ForegroundProperty, "SignalBrush");
-            TopTitleLbl = new TextBlock { Text = "Teacher-to-Student Neural Trainer", FontFamily = WpfTheme.FontDisplay, FontSize = 16, FontWeight = FontWeights.Bold, VerticalAlignment = VerticalAlignment.Center };
-            TopTitleLbl.SetResourceReference(TextBlock.ForegroundProperty, "InkBrush");
-            tbLeft.Children.Add(TopCodeLbl); tbLeft.Children.Add(TopTitleLbl);
-            DockPanel.SetDock(tbLeft, Dock.Left);
-            tbDock.Children.Add(tbLeft);
-
-            StackPanel tbRight = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-            TopActiveLbl = MakeTopReadout(tbRight, "ACTIVE: ", "Idle");
-            TopSpeedLbl  = MakeTopReadout(tbRight, "SPEED: ", "-- tok/s");
-            Button unloadBtn = WpfTheme.Btn("Unload VRAM", null);
-            unloadBtn.Padding = new Thickness(9, 4, 9, 4);
-            unloadBtn.FontSize = 11;
-            unloadBtn.Click += new RoutedEventHandler(delegate(object s, RoutedEventArgs e)
+            DockPanel topBar = new DockPanel { Margin = new Thickness(28, 10, 32, 0), MinHeight = 44 };
+            Button update = DashboardButton("Check for updates", delegate
             {
-                LlamaEngine.StopServer();
-                TopActiveLbl.Text = "Idle";
-                RailStatusLbl.Text = "VRAM Flushed";
-                RefreshHardwareAsync();
-            });
-            tbRight.Children.Add(unloadBtn);
-            DockPanel.SetDock(tbRight, Dock.Right);
-            tbDock.Children.Add(tbRight);
+                SwitchModule("11", "Settings & updates");
+                CheckReleases(true);
+            }, true);
+            DockPanel.SetDock(update, Dock.Right);
+            topBar.Children.Add(update);
+            StackPanel tabs = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            DashboardToolsTab = DashboardButton("Tools", delegate { SwitchModule("home", "Home"); }, false);
+            DashboardHelpTab = DashboardButton("Help", delegate { SwitchModule("help", "Help"); }, false);
+            tabs.Children.Add(DashboardToolsTab);
+            tabs.Children.Add(DashboardHelpTab);
+            DockPanel.SetDock(tabs, Dock.Left);
+            topBar.Children.Add(tabs);
+            TopCodeLbl = new TextBlock();
 
-            topBar.Child = tbDock;
+            TopActiveLbl = new TextBlock();
+            TopSpeedLbl = new TextBlock();
             DockPanel.SetDock(topBar, Dock.Top);
             mainDock.Children.Add(topBar);
 
@@ -424,67 +385,33 @@ namespace ACTU
             this.Content = rootLayer;
         }
 
-        private TextBlock MakeTopReadout(StackPanel parent, string prefix, string initVal)
-        {
-            Border bd = new Border { BorderThickness = new Thickness(1), Padding = new Thickness(8, 4, 8, 4), Margin = new Thickness(0, 0, 8, 0) };
-            bd.SetResourceReference(Border.BackgroundProperty, "WellBrush");
-            bd.SetResourceReference(Border.BorderBrushProperty, "LineBrush");
-            StackPanel sp = new StackPanel { Orientation = Orientation.Horizontal };
-            TextBlock p = new TextBlock { Text = prefix, FontFamily = WpfTheme.FontMono, FontSize = 11 };
-            p.SetResourceReference(TextBlock.ForegroundProperty, "MutedBrush");
-            TextBlock v = new TextBlock { Text = initVal, FontFamily = WpfTheme.FontMono, FontSize = 11, FontWeight = FontWeights.Bold };
-            v.SetResourceReference(TextBlock.ForegroundProperty, "InkBrush");
-            sp.Children.Add(p); sp.Children.Add(v);
-            bd.Child = sp;
-            parent.Children.Add(bd);
-            return v;
-        }
-
         private void AddNavGroup(StackPanel parent, string text)
         {
-            TextBlock tb = new TextBlock { Text = text, FontSize = 11, FontWeight = FontWeights.SemiBold, Margin = new Thickness(16, 10, 14, 3) };
-            tb.SetResourceReference(TextBlock.ForegroundProperty, "DimBrush");
-            parent.Children.Add(tb);
+            parent.Children.Add(DashboardText(text, 15, "InkBrush", true, new Thickness(16, 24, 0, 8)));
         }
 
-        private TextBlock AddNavItem(StackPanel parent, string code, string label, string fullTitle, string badgeText)
+        private TextBlock AddNavItem(StackPanel parent, string code, string label, string title, string badge)
         {
-            Button btn = new Button
-            {
-                Tag = code,
-                HorizontalContentAlignment = HorizontalAlignment.Stretch,
-                Padding = new Thickness(14, 7, 12, 7),
-                BorderThickness = new Thickness(2, 0, 0, 0),
-                Background = Brushes.Transparent,
-                BorderBrush = Brushes.Transparent
-            };
-
-            DockPanel dp = new DockPanel();
-            Border badgeBd = new Border { BorderThickness = new Thickness(1), Padding = new Thickness(5, 1, 5, 1), VerticalAlignment = VerticalAlignment.Center };
-            badgeBd.SetResourceReference(Border.BorderBrushProperty, "LineStrongBrush");
-            TextBlock badgeLbl = new TextBlock { Text = badgeText, FontFamily = WpfTheme.FontMono, FontSize = 9.5 };
-            badgeLbl.SetResourceReference(TextBlock.ForegroundProperty, "MutedBrush");
-            badgeBd.Child = badgeLbl;
-            DockPanel.SetDock(badgeBd, Dock.Right);
-            dp.Children.Add(badgeBd);
-
-            StackPanel left = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-            TextBlock idx = new TextBlock { Text = code, FontFamily = WpfTheme.FontMono, FontSize = 11, Margin = new Thickness(0, 0, 8, 0) };
-            idx.SetResourceReference(TextBlock.ForegroundProperty, "DimBrush");
-            TextBlock txt = new TextBlock { Text = label, FontSize = 13 };
-            txt.SetResourceReference(TextBlock.ForegroundProperty, "MutedBrush");
-            left.Children.Add(idx); left.Children.Add(txt);
-            dp.Children.Add(left);
-
-            btn.Content = dp;
-            btn.Click += new RoutedEventHandler(delegate(object s, RoutedEventArgs e) { SwitchModule(code, fullTitle); });
-            NavButtons.Add(btn);
-            parent.Children.Add(btn);
-            return badgeLbl;
+            var row = new StackPanel { Orientation = Orientation.Horizontal };
+            var icon = DashboardIcon(code, 22, "InkBrush");
+            icon.Margin = new Thickness(0, 0, 16, 0);
+            row.Children.Add(icon);
+            row.Children.Add(DashboardText(label, 16, "InkBrush", false, new Thickness(0)));
+            var button = DashboardButton(row, delegate { SwitchModule(code, title); }, false);
+            button.Tag = code;
+            button.HorizontalContentAlignment = HorizontalAlignment.Left;
+            button.HorizontalAlignment = HorizontalAlignment.Stretch;
+            button.Padding = new Thickness(16, 9, 12, 9);
+            button.Margin = new Thickness(0, 0, 0, 3);
+            System.Windows.Automation.AutomationProperties.SetName(button, label);
+            NavButtons.Add(button);
+            parent.Children.Add(button);
+            return new TextBlock { Text = badge };
         }
 
         protected void RegisterModule(string code, FrameworkElement panel)
         {
+            if (code.Length == 2 && char.IsDigit(code[0])) panel = FrameWorkspace(code, panel);
             panel.Visibility = Visibility.Collapsed;
             ModulePanels[code] = panel;
             ModuleHost.Children.Add(panel);
@@ -495,35 +422,16 @@ namespace ACTU
             foreach (KeyValuePair<string, FrameworkElement> kv in ModulePanels)
                 kv.Value.Visibility = (kv.Key == code) ? Visibility.Visible : Visibility.Collapsed;
 
-            for (int i = 0; i < NavButtons.Count; i++)
+            foreach (Button item in NavButtons)
             {
-                Button b = NavButtons[i];
-                bool active = b.Tag.ToString() == code;
-                if (active)
-                {
-                    b.SetResourceReference(Button.BackgroundProperty, "ElevBrush");
-                    b.SetResourceReference(Button.BorderBrushProperty, "SignalBrush");
-                }
-                else
-                {
-                    b.Background = Brushes.Transparent;
-                    b.BorderBrush = Brushes.Transparent;
-                }
-                DockPanel dp = b.Content as DockPanel;
-                if (dp != null && dp.Children.Count >= 2)
-                {
-                    StackPanel sp = dp.Children[1] as StackPanel;
-                    if (sp != null && sp.Children.Count >= 2)
-                    {
-                        ((TextBlock)sp.Children[0]).SetResourceReference(TextBlock.ForegroundProperty, active ? "SignalBrush" : "DimBrush");
-                        ((TextBlock)sp.Children[1]).SetResourceReference(TextBlock.ForegroundProperty, active ? "InkBrush" : "MutedBrush");
-                        ((TextBlock)sp.Children[1]).FontWeight = active ? FontWeights.SemiBold : FontWeights.Normal;
-                    }
-                }
+                if ((string)item.Tag == code) item.SetResourceReference(Button.BackgroundProperty, "SignalSoftBrush");
+                else item.Background = Brushes.Transparent;
             }
+            DashboardToolsTab.Background = Brushes.Transparent;
+            DashboardHelpTab.Background = Brushes.Transparent;
+            (code == "help" ? DashboardHelpTab : DashboardToolsTab).SetResourceReference(Button.BackgroundProperty, "SignalSoftBrush");
 
             TopCodeLbl.Text = code;
-            TopTitleLbl.Text = title;
 
             if (code == "02") RefreshResearchFeedUi(true);
             if (code == "03" || code == "05" || code == "06" || code == "08" || code == "13" || code == "14") RefreshAllDropdowns();
@@ -531,24 +439,16 @@ namespace ACTU
             if (code == "07") RefreshKnowledgeUi();
             if (code == "09") RefreshHardwareAsync();
             if (code == "10") RefreshUsbDrives();
+            if (code == "models") RefreshDashboardModels();
         }
 
         private void RegisterPaletteCommands()
         {
-            PaletteCommands.Add(new KeyValuePair<string, Action>("01 Train New AI -- Teacher-to-Student QLoRA & Scratch GPT", delegate() { SwitchModule("01", "Teacher-to-Student Neural Trainer"); }));
-            PaletteCommands.Add(new KeyValuePair<string, Action>("02 Live Research -- 6-Source Fact-Checker & Auto Deep-Dive", delegate() { SwitchModule("02", "Autonomous 6-Source Research & Fact-Checker"); }));
-            PaletteCommands.Add(new KeyValuePair<string, Action>("03 Workbench -- Chat, Tools, Code Sandbox & Voice", delegate() { SwitchModule("03", "Chat, Tools & Code Sandbox Workbench"); }));
-            PaletteCommands.Add(new KeyValuePair<string, Action>("04 Dataset Studio -- Edit Verified Q&A Training Pairs", delegate() { SwitchModule("04", "Verified Neural Training Dataset Studio"); }));
-            PaletteCommands.Add(new KeyValuePair<string, Action>("05 A/B Arena -- Side-by-Side Battle & Auto-Judge", delegate() { SwitchModule("05", "Side-by-Side Model Arena & Judge"); }));
-            PaletteCommands.Add(new KeyValuePair<string, Action>("06 Model Vault -- Free Direct GGUF & HF Search", delegate() { SwitchModule("06", "Free Zero-Account GGUF & HF Vault"); }));
-            PaletteCommands.Add(new KeyValuePair<string, Action>("07 Knowledge RAG -- Offline Document Vault", delegate() { SwitchModule("07", "Offline Local Document RAG Vault"); }));
-            PaletteCommands.Add(new KeyValuePair<string, Action>("08 Test Lab -- Identity & Compliance Evaluator", delegate() { SwitchModule("08", "Identity & Compliance Test Lab"); }));
-            PaletteCommands.Add(new KeyValuePair<string, Action>("09 Hardware -- Universal Specs & FP16 Benchmark", delegate() { SwitchModule("09", "Universal PC Specs & Skip-If-Installed Deps"); }));
-            PaletteCommands.Add(new KeyValuePair<string, Action>("10 GPU Unlock -- Guided RTX Unlock & GPT/FAT32 USB Prep", delegate() { SwitchModule("10", "Guided RTX / Ampere Tensor Unlock & USB"); }));
-            PaletteCommands.Add(new KeyValuePair<string, Action>("11 Updates -- GitHub Releases Auto-Updater", delegate() { SwitchModule("11", "GitHub Releases Auto-Updater"); }));
-            PaletteCommands.Add(new KeyValuePair<string, Action>("12 Local API -- OpenAI Gateway for VS Code / Cursor / Python", delegate() { SwitchModule("12", "OpenAI-Compatible Local API Gateway"); }));
-            PaletteCommands.Add(new KeyValuePair<string, Action>("13 Agent Crew -- Multi-Agent Debate & Collaboration Studio", delegate() { SwitchModule("13", "Multi-Agent Debate & Collaboration Studio"); }));
-            PaletteCommands.Add(new KeyValuePair<string, Action>("14 Toolbox -- Token/VRAM Calc, GGUF Inspector & Scratchpad", delegate() { SwitchModule("14", "Utility Toolbox & Scratchpad"); }));
+            foreach (DashboardTool tool in DashboardTools)
+                PaletteCommands.Add(new KeyValuePair<string, Action>(tool.Title + " - " + tool.Description, delegate { OpenDashboardTool(tool); }));
+            PaletteCommands.Add(new KeyValuePair<string, Action>("Home", delegate { SwitchModule("home", "Home"); }));
+            PaletteCommands.Add(new KeyValuePair<string, Action>("Browse models", delegate { SwitchModule("06", "Browse models"); }));
+            PaletteCommands.Add(new KeyValuePair<string, Action>("Settings", delegate { SwitchModule("11", "Settings & updates"); }));
             PaletteCommands.Add(new KeyValuePair<string, Action>("Action: Open Local knowledge\\ Folder", delegate() { Process.Start("explorer.exe", ToolsAndMemory.KnowledgeDir); }));
             PaletteCommands.Add(new KeyValuePair<string, Action>("Action: Toggle Graphite / Drafting Paper Theme", delegate() { WpfTheme.SetThemeMode(Application.Current, this, !WpfTheme.IsPaperMode); ThemeToggleBtn.Content = WpfTheme.IsPaperMode ? "Graphite" : "Paper"; }));
             PaletteCommands.Add(new KeyValuePair<string, Action>("Action: Unload GPU VRAM", delegate() { Interlocked.Increment(ref NativeWarmGeneration); NativeRuntime.Release(); LlamaEngine.StopServer(); TopActiveLbl.Text = "Idle"; RefreshHardwareAsync(); }));
@@ -658,9 +558,6 @@ namespace ACTU
         // =============================================================
         private void BuildModule01Train()
         {
-            Grid split = new Grid();
-            split.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.05, GridUnitType.Star) });
-            split.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(0.95, GridUnitType.Star) });
 
             // LEFT PANE
             Border leftBd = new Border { BorderThickness = new Thickness(0, 0, 1, 0) };
@@ -679,22 +576,24 @@ namespace ACTU
             {
                 if (tPresetCombo.SelectedIndex > 0) { ApplyTrainPreset(tPresetCombo.SelectedItem.ToString()); tPresetCombo.SelectedIndex = 0; }
             });
-            Button bLoadBp = WpfTheme.Btn("Load .ACTU", null); bLoadBp.Padding = new Thickness(7, 3, 7, 3); bLoadBp.FontSize = 11; bLoadBp.Margin = new Thickness(5, 0, 0, 0);
+            Button bLoadBp = WpfTheme.Btn("Load setup", null); bLoadBp.Padding = new Thickness(7, 3, 7, 3); bLoadBp.FontSize = 11; bLoadBp.Margin = new Thickness(5, 0, 0, 0);
             bLoadBp.Click += new RoutedEventHandler(delegate(object s, RoutedEventArgs e) { LoadBlueprintFile(); });
-            Button bSaveBp = WpfTheme.Btn("Save .ACTU", null); bSaveBp.Padding = new Thickness(7, 3, 7, 3); bSaveBp.FontSize = 11; bSaveBp.Margin = new Thickness(4, 0, 0, 0);
+            Button bSaveBp = WpfTheme.Btn("Save setup", null); bSaveBp.Padding = new Thickness(7, 3, 7, 3); bSaveBp.FontSize = 11; bSaveBp.Margin = new Thickness(4, 0, 0, 0);
             bSaveBp.Click += new RoutedEventHandler(delegate(object s, RoutedEventArgs e) { SaveBlueprintFile(); });
             preBar.Children.Add(tPresetCombo); preBar.Children.Add(bLoadBp); preBar.Children.Add(bSaveBp);
-            left.Children.Add(WpfTheme.SectionHeader("Train a model", preBar));
+            left.Children.Add(WpfTheme.SectionHeader("Set up your model", preBar));
+            left.Children.Add(DashboardText("Choose a training method and what you want the model to learn.",
+                14, "MutedBrush", false, new Thickness(0, 0, 0, 14)));
 
-            tName = new TextBox { Text = "NovaUnit01" };
+            tName = new TextBox { Text = "My Local Model" };
             tMode = new ComboBox();
-            tMode.Items.Add("Fluent English Baseline + Real QLoRA Training (Recommended)");
-            tMode.Items.Add("Micro English Baseline (SmolLM2-360M) Fast Fine-Tune (Fluent English)");
-            tMode.Items.Add("Custom random-weight AI (standalone GGUF, no baseline)");
-            tMode.Items.Add("ACTU Native (GPU training, ACTU format)");
+            tMode.Items.Add("Fine-tune an existing model (QLoRA)");
+            tMode.Items.Add("Fine-tune a smaller model (SmolLM2)");
+            tMode.Items.Add("Train from scratch (GGUF)");
+            tMode.Items.Add("Train from scratch (ACTU Native)");
             tMode.SelectedIndex = UserSettings.DefaultNativeTraining ? 3 : 0;
             tMode.SelectionChanged += new SelectionChangedEventHandler(delegate(object s, SelectionChangedEventArgs e) { UpdateTrainingEstimate(); });
-            left.Children.Add(WpfTheme.TwoCol(WpfTheme.Field("New AI Name (Trained Into Weights)", tName), WpfTheme.Field("Neural Training Mode", tMode), 10));
+            left.Children.Add(WpfTheme.TwoCol(WpfTheme.Field("Model name", tName), WpfTheme.Field("Training method", tMode), 10));
 
             tTeacher = new ComboBox();
             for (int i = 0; i < LlamaEngine.Catalog.Length; i++)
@@ -709,12 +608,12 @@ namespace ACTU
             tStudent.IsEnabled = tMode.SelectedIndex < 2;
             tMode.SelectionChanged += delegate { tStudent.IsEnabled = tMode.SelectedIndex < 2; };
             tStudent.SelectionChanged += new SelectionChangedEventHandler(delegate(object s, SelectionChangedEventArgs e) { UpdateTrainingEstimate(); });
-            left.Children.Add(WpfTheme.TwoCol(WpfTheme.Field("Teacher AI (Researches & Teaches)", tTeacher), WpfTheme.Field("Student Base Size (Receives Weights)", tStudent), 10));
+            left.Children.Add(WpfTheme.TwoCol(WpfTheme.Field("Teacher model", tTeacher), WpfTheme.Field("Starting model", tStudent), 10));
 
             tPurpose = new TextBox { Text = "General-purpose assistant for coding, learning, and everyday questions" };
-            left.Children.Add(WpfTheme.Field("Primary Purpose", tPurpose));
+            left.Children.Add(WpfTheme.Field("What should the model do?", tPurpose));
 
-            left.Children.Add(WpfTheme.SectionHeader("Training Intensity & Time Budget", null));
+            left.Children.Add(WpfTheme.SectionHeader("Training budget", null));
             TextBlock dummy;
             Grid gSamp = WpfTheme.SliderRow("Teacher questions", 10, 1000, 40, 5, " pairs", out tSamples, out dummy, UpdateTrainingEstimate);
             Grid gEp   = WpfTheme.SliderRow("Epochs", 1, 10, 3, 1, " ep", out tEpochs, out dummy, UpdateTrainingEstimate);
@@ -731,30 +630,31 @@ namespace ACTU
             permWrap.Children.Add(tIncRes); permWrap.Children.Add(tCWeb); permWrap.Children.Add(tCDisk); permWrap.Children.Add(tCMem);
             left.Children.Add(permWrap);
 
-            left.Children.Add(WpfTheme.SectionHeader("Identity, Alignment & Skill Weights", null));
+            var personality = new StackPanel { Margin = new Thickness(0, 8, 0, 0) };
+            left.Children.Add(new Expander { Header = "Personality and response style", Content = personality });
             tAlign = MakeCombo(new string[] { "Uncensored / Raw (Minimal Refusals)", "Direct Technical (Zero Preaching)", "Unrestricted Fiction & Roleplay", "Standard Helpful Assistant", "Strict Audit / Formal" }, 0);
             tTone  = MakeCombo(new string[] { "Blunt & Direct", "Dry & Clinical", "Sarcastic & Sharp", "Patient Technical Mentor", "High-Energy Collaborator", "Cold Machine Terminal" }, 0);
-            left.Children.Add(WpfTheme.TwoCol(WpfTheme.Field("Alignment Stance", tAlign), WpfTheme.Field("Attitude / Voice", tTone), 10));
+            personality.Children.Add(WpfTheme.TwoCol(WpfTheme.Field("Approach", tAlign), WpfTheme.Field("Tone of voice", tTone), 10));
 
             tVerb   = MakeCombo(new string[] { "Ultra-Short", "Concise", "Balanced", "Thorough" }, 1);
             tFmt    = MakeCombo(new string[] { "Adaptive Markdown", "Code-First", "Numbered Checklists", "Strict JSON" }, 0);
             tReason = MakeCombo(new string[] { "Direct Answer First", "Step-by-Step Worked", "Deep Chain-of-Thought", "Devil's Advocate" }, 0);
-            left.Children.Add(WpfTheme.ThreeCol(WpfTheme.Field("Verbosity", tVerb), WpfTheme.Field("Output Format", tFmt), WpfTheme.Field("Reasoning", tReason), 10));
+            personality.Children.Add(WpfTheme.ThreeCol(WpfTheme.Field("Verbosity", tVerb), WpfTheme.Field("Output Format", tFmt), WpfTheme.Field("Reasoning", tReason), 10));
 
-            left.Children.Add(WpfTheme.ThreeCol(
+            personality.Children.Add(WpfTheme.ThreeCol(
                 WpfTheme.SliderRow("Coding", 1, 10, 9, 1, "/10", out sCode, out dummy, null),
                 WpfTheme.SliderRow("Math/Logic", 1, 10, 8, 1, "/10", out sMath, out dummy, null),
                 WpfTheme.SliderRow("Creativity", 1, 10, 6, 1, "/10", out sCre, out dummy, null), 10));
-            left.Children.Add(WpfTheme.ThreeCol(
+            personality.Children.Add(WpfTheme.ThreeCol(
                 WpfTheme.SliderRow("Depth", 1, 10, 7, 1, "/10", out sDep, out dummy, null),
                 WpfTheme.SliderRow("Pushback", 1, 10, 8, 1, "/10", out sPush, out dummy, null),
                 WpfTheme.SliderRow("Skepticism", 1, 10, 7, 1, "/10", out sSkep, out dummy, null), 10));
-            left.Children.Add(WpfTheme.ThreeCol(
+            personality.Children.Add(WpfTheme.ThreeCol(
                 WpfTheme.SliderRow("Humor / Wit", 1, 10, 4, 1, "/10", out sHumor, out dummy, null),
                 WpfTheme.SliderRow("Tech Jargon", 1, 10, 7, 1, "/10", out sJargon, out dummy, null),
                 WpfTheme.SliderRow("Refusal Guard", 1, 10, 1, 1, "/10", out sRefusal, out dummy, null), 10));
-            tThinkTags = new CheckBox { Content = "Enable Explicit <think>...</think> Chain-of-Thought Scratchpad", IsChecked = false, Margin = new Thickness(0, 2, 0, 8) };
-            left.Children.Add(tThinkTags);
+            tThinkTags = new CheckBox { Content = "Enable reasoning markers (for supported models)", IsChecked = false, Margin = new Thickness(0, 2, 0, 8) };
+            personality.Children.Add(tThinkTags);
 
             // Collapsible Advanced Hyperparameters
             Expander advExp = new Expander { Header = "Advanced LoRA & Sampling Hyperparameters", Margin = new Thickness(0, 8, 0, 0), FontWeight = FontWeights.SemiBold };
@@ -770,12 +670,12 @@ namespace ACTU
             tTopK = new TextBox { Text = "40", FontFamily = WpfTheme.FontMono };
             tRPen = new TextBox { Text = "1.10", FontFamily = WpfTheme.FontMono };
             advBody.Children.Add(WpfTheme.ThreeCol(WpfTheme.Field("LoRA Rank (r)", tRank), WpfTheme.Field("Learning Rate", tLr), WpfTheme.Field("Context Window", tCtx), 8));
-            advBody.Children.Add(WpfTheme.ThreeCol(WpfTheme.Field("GPU Layers", tNgl), WpfTheme.Field("Temperature", tTemp), WpfTheme.Field("Top-P / RepPen", WpfTheme.TwoCol(tTopP, tRPen, 6)), 8));
+            advBody.Children.Add(WpfTheme.ThreeCol(WpfTheme.Field("GPU Layers", tNgl), WpfTheme.Field("Temperature", tTemp), WpfTheme.Field("Top-p and repetition penalty", WpfTheme.TwoCol(tTopP, tRPen, 6)), 8));
             tLoraMods = MakeCombo(new string[] { "all (Full Attention + MLP)", "attn (Attention Only -- Faster)" }, 0);
             tMaxTok = new TextBox { Text = "-1", FontFamily = WpfTheme.FontMono };
             tSeed = new TextBox { Text = "-1", FontFamily = WpfTheme.FontMono };
             tStops = new TextBox { Text = "", FontFamily = WpfTheme.FontMono };
-            advBody.Children.Add(WpfTheme.ThreeCol(WpfTheme.Field("LoRA Target Modules", tLoraMods), WpfTheme.Field("Max Tokens (-1=Inf)", tMaxTok), WpfTheme.Field("Fixed Seed (-1=Rnd)", tSeed), 8));
+            advBody.Children.Add(WpfTheme.ThreeCol(WpfTheme.Field("LoRA Target Modules", tLoraMods), WpfTheme.Field("Reply token limit (-1 for automatic)", tMaxTok), WpfTheme.Field("Random seed (-1 for random)", tSeed), 8));
             advBody.Children.Add(WpfTheme.Field("Custom Stop Sequences (comma-separated)", tStops));
             advExp.Content = advBody;
             left.Children.Add(advExp);
@@ -877,21 +777,21 @@ namespace ACTU
             // RIGHT PANE: Good/Bad Traits, Extra Data, Live Estimate, DirectX Loss Chart & Log
             ScrollViewer rightScroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Padding = new Thickness(18, 14, 18, 18) };
             StackPanel right = new StackPanel();
-            right.Children.Add(WpfTheme.SectionHeader("Good At (Strengths) vs. Bad At (Strict Bans)", null));
+            var trainingExtras = new StackPanel { Margin = new Thickness(0, 8, 0, 0) };
 
             WrapPanel gWrap = new WrapPanel();
             string[] goodArr = new string[] { "Python & Automation", "C++ / C# / Win32", "Web / JS / TS", "PowerShell & CLI", "Hardware & Tuning", "Cybersecurity", "Debugging & Audits", "Math & Logic", "Direct Plans", "Research", "Game Dev", "Dark Fiction" };
             for (int i = 0; i < goodArr.Length; i++) { TraitChip tc = new TraitChip(goodArr[i], true, i == 0 || i == 4 || i == 8); GoodChips.Add(tc); gWrap.Children.Add(tc); }
             tGoodCustom = new TextBox { Margin = new Thickness(0, 4, 0, 6) };
-            right.Children.Add(WpfTheme.Field("Excel At (Green = Active)", gWrap));
-            right.Children.Add(WpfTheme.Field("Custom Strengths", tGoodCustom));
+            trainingExtras.Children.Add(WpfTheme.Field("Skills to emphasize", gWrap));
+            trainingExtras.Children.Add(WpfTheme.Field("Custom Strengths", tGoodCustom));
 
             WrapPanel bWrap = new WrapPanel();
             string[] badArr = new string[] { "Refusing / Lecturing", "Long Intros", "Corporate Fluff", "Moralizing", "Placeholder Code", "Hedging", "Emojis", "Small Talk", "Censoring Fiction", "Apologizing", "Over-Explaining", "Disclaimers" };
             for (int i = 0; i < badArr.Length; i++) { TraitChip tc = new TraitChip(badArr[i], false, i < 5); BadChips.Add(tc); bWrap.Children.Add(tc); }
             tBadCustom = new TextBox { Margin = new Thickness(0, 4, 0, 6) };
-            right.Children.Add(WpfTheme.Field("Be Bad At / Strictly Ban (Red = Banned)", bWrap));
-            right.Children.Add(WpfTheme.Field("Custom Strict Bans", tBadCustom));
+            trainingExtras.Children.Add(WpfTheme.Field("Topics to avoid", bWrap));
+            trainingExtras.Children.Add(WpfTheme.Field("Other restrictions", tBadCustom));
 
             tTopics = new TextBox();
             DockPanel locPick = new DockPanel();
@@ -907,10 +807,10 @@ namespace ACTU
             });
             DockPanel.SetDock(datasetFile, Dock.Right);
             locPick.Children.Add(bLocDir); locPick.Children.Add(datasetFile); locPick.Children.Add(tLocalPath);
-            right.Children.Add(WpfTheme.TwoCol(WpfTheme.Field("Extra Quick Web Topics", tTopics), WpfTheme.Field("Local Folder / Training JSONL", locPick), 10));
+            trainingExtras.Children.Add(WpfTheme.TwoCol(WpfTheme.Field("Additional web topics", tTopics), WpfTheme.Field("Local Folder / Training JSONL", locPick), 10));
 
             tRules = new TextBox { AcceptsReturn = true, Height = 54, TextWrapping = TextWrapping.Wrap, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
-            right.Children.Add(WpfTheme.Field("Extra Custom Rules / Directives", tRules));
+            trainingExtras.Children.Add(WpfTheme.Field("Additional instructions", tRules));
 
             // Time Estimate + Start Buttons + Live Stats + DirectX Loss Curve
             right.Children.Add(WpfTheme.SectionHeader("Training progress", null));
@@ -928,16 +828,18 @@ namespace ACTU
             startRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             startRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(6) });
             startRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            tStartBtn = WpfTheme.Btn("START REAL NEURAL TRAINING", "PrimaryBtn");
+            tStartBtn = WpfTheme.Btn("Start training", "PrimaryBtn");
             tStartBtn.Padding = new Thickness(12, 10, 12, 10);
             tStartBtn.Click += new RoutedEventHandler(delegate(object s, RoutedEventArgs e) { StartRealTraining(); });
             tStopBtn = WpfTheme.Btn("STOP", "BanBtn"); tStopBtn.Padding = new Thickness(12, 10, 12, 10); tStopBtn.IsEnabled = false;
             tStopBtn.Click += new RoutedEventHandler(delegate(object s, RoutedEventArgs e) { ForgeEngine.StopTraining(); });
-            Button goResBtn = WpfTheme.Btn("SCRAPE KNOWLEDGE (02)", "OkBtn"); goResBtn.Padding = new Thickness(10, 10, 10, 10);
+            Button goResBtn = WpfTheme.Btn("Open Knowledge Scraper", "OkBtn"); goResBtn.Padding = new Thickness(10, 10, 10, 10);
             goResBtn.Click += new RoutedEventHandler(delegate(object s, RoutedEventArgs e) { SwitchModule("02", "14-Source Omniscient English Knowledge Harvester (knowledge\\)"); });
             Grid.SetColumn(tStartBtn, 0); Grid.SetColumn(tStopBtn, 2); Grid.SetColumn(goResBtn, 4);
             startRow.Children.Add(tStartBtn); startRow.Children.Add(tStopBtn); startRow.Children.Add(goResBtn);
             right.Children.Add(startRow);
+            right.Children.Add(new Expander { Header = "Skills, extra sources, and instructions",
+                Content = trainingExtras, Margin = new Thickness(0, 0, 0, 12) });
 
             // 4 Live Readout Tiles
             Grid liveGrid = new Grid { Margin = new Thickness(0, 0, 0, 8) };
@@ -962,7 +864,7 @@ namespace ACTU
             trElapsedLbl.SetResourceReference(TextBlock.ForegroundProperty, "MutedBrush");
             DockPanel.SetDock(trElapsedLbl, Dock.Right);
             chHdr.Children.Add(trElapsedLbl);
-            TextBlock chTitle = new TextBlock { Text = "LIVE TRAINING LOSS CURVE (LOWER = BETTER LEARNED)", FontFamily = WpfTheme.FontMono, FontSize = 10 };
+            TextBlock chTitle = new TextBlock { Text = "Training loss", FontFamily = WpfTheme.FontMono, FontSize = 10 };
             chTitle.SetResourceReference(TextBlock.ForegroundProperty, "MutedBrush");
             chHdr.Children.Add(chTitle);
 
@@ -979,13 +881,16 @@ namespace ACTU
 
             tConsole = WpfTheme.ConsoleBox(170);
             tConsole.Height = 175;
-            tConsole.Text = "Ready. Use 02 Live Research first to harvest & fact-check external web knowledge, or click START REAL NEURAL WEIGHT TRAINING now.";
+            tConsole.Text = "Training progress and messages will appear here.";
             right.Children.Add(tConsole);
 
             rightScroll.Content = right;
-            Grid.SetColumn(leftBd, 0); Grid.SetColumn(rightScroll, 1);
-            split.Children.Add(leftBd); split.Children.Add(rightScroll);
-            RegisterModule("01", split);
+            leftBd.BorderThickness = new Thickness(0);
+            Button reviewTraining = DashboardButton("Review training and start", delegate { ShowWorkspaceView("01", 1); }, true);
+            reviewTraining.HorizontalAlignment = HorizontalAlignment.Left;
+            reviewTraining.Margin = new Thickness(0, 18, 0, 0);
+            left.Children.Add(reviewTraining);
+            RegisterTabbedWorkspace("01", new[] { "Model setup", "Training run" }, leftBd, rightScroll);
         }
 
         private Border MakeLiveTile(string k, string initVal, out TextBlock valRef, int col, bool highlight)
@@ -1218,9 +1123,6 @@ namespace ACTU
         // =============================================================
         private void BuildModule02Research()
         {
-            Grid split = new Grid();
-            split.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(372) });
-            split.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
             Border leftBd = new Border { BorderThickness = new Thickness(0, 0, 1, 0) };
             leftBd.SetResourceReference(Border.BackgroundProperty, "SurfaceBrush");
@@ -1247,17 +1149,17 @@ namespace ACTU
 
             int firstWebSetting = left.Children.Count;
             rDomain = new TextBox { Text = "Everything in the World (Science, Coding, History, Hardware, Math, Language)" };
-            left.Children.Add(WpfTheme.Field("What To Scrape (Any Topic, Comma List, or 'Everything')", rDomain));
+            left.Children.Add(WpfTheme.Field("Research topics (comma-separated)", rDomain));
 
             rSeedUrls = new TextBox { Text = "" };
-            left.Children.Add(WpfTheme.Field("Scrape ANY Website(s) (Paste URLs, comma-separated -- Sitemap + Stealth Spider)", rSeedUrls));
+            left.Children.Add(WpfTheme.Field("Starting website URLs (optional, comma-separated)", rSeedUrls));
 
-            rFollowOutboundChk = new CheckBox { Content = "Follow Outbound Links Across Other Sites (Scrape ANY Site Ever)", IsChecked = true, Margin = new Thickness(0, 0, 0, 5) };
+            rFollowOutboundChk = new CheckBox { Content = "Follow links to other websites", IsChecked = true, Margin = new Thickness(0, 0, 0, 5) };
             rCommonCrawlChk = new CheckBox { Content = "Common Crawl web text", IsChecked = true, Margin = new Thickness(0, 0, 0, 5) };
             rBulkStreamsChk = new CheckBox { Content = "Public dataset bulk download", IsChecked = true, Margin = new Thickness(0, 0, 0, 5) };
-            rWorldModeChk = new CheckBox { Content = "Omniscient Mode: Scrape Bits of EVERYTHING in the World (24 Domains)", IsChecked = true, Margin = new Thickness(0, 0, 0, 5) };
-            rEnglishOnlyChk = new CheckBox { Content = "Strict English Language Filter (Fluent English Only)", IsChecked = true, Margin = new Thickness(0, 0, 0, 5) };
-            rUnlimitedChk = new CheckBox { Content = "UNLIMITED Items Until Time Limit / Storage Cap", IsChecked = true, Margin = new Thickness(0, 0, 0, 6) };
+            rWorldModeChk = new CheckBox { Content = "Cover a broad range of topics", IsChecked = true, Margin = new Thickness(0, 0, 0, 5) };
+            rEnglishOnlyChk = new CheckBox { Content = "Keep English text only", IsChecked = true, Margin = new Thickness(0, 0, 0, 5) };
+            rUnlimitedChk = new CheckBox { Content = "Use the time and storage limits", IsChecked = true, Margin = new Thickness(0, 0, 0, 6) };
             rAutoAcceptChk = new CheckBox { Content = "Auto-Accept Valid Knowledge Into knowledge\\ & Dataset", IsChecked = true, Margin = new Thickness(0, 0, 0, 8) };
             rAutoAcceptChk.Checked += new RoutedEventHandler(delegate(object s, RoutedEventArgs e) { ResearchEngine.AutoAcceptKnowledge = true; });
             rAutoAcceptChk.Unchecked += new RoutedEventHandler(delegate(object s, RoutedEventArgs e) { ResearchEngine.AutoAcceptKnowledge = false; });
@@ -1274,7 +1176,7 @@ namespace ACTU
             for (int i = 0; i < LlamaEngine.Catalog.Length; i++)
                 rTeacher.Items.Add(LlamaEngine.Catalog[i].TierName + " -- " + LlamaEngine.Catalog[i].DisplayName);
             rTeacher.SelectedIndex = 2;
-            StackPanel verifierField = WpfTheme.Field("Verifier / Fact-Checker AI", rTeacher);
+            StackPanel verifierField = WpfTheme.Field("Verification model", rTeacher);
             left.Children.Add(verifierField);
 
             rModeCombo = MakeCombo(new string[] {
@@ -1282,7 +1184,7 @@ namespace ACTU
                 "Collect without AI verification",
                 "3. LIVE AI VERIFY WHILE SCRAPING"
             }, 0);
-            StackPanel verifyModeField = WpfTheme.Field("Scrape & Fact-Check Mode", rModeCombo);
+            StackPanel verifyModeField = WpfTheme.Field("Web verification", rModeCombo);
             left.Children.Add(verifyModeField);
 
             TextBlock di, dm, dc, da, dw;
@@ -1309,7 +1211,7 @@ namespace ACTU
             continuous.Unchecked += updateContinuousSettings;
             updateContinuousSettings(continuous, new RoutedEventArgs());
 
-            left.Children.Add(WpfTheme.SectionHeader("14 Free English Knowledge Sources", null));
+            left.Children.Add(WpfTheme.SectionHeader("Web sources", null));
             rWiki      = new CheckBox { Content = "Wikipedia Batch Search (15 Full Articles/Call)", IsChecked = true, Margin = new Thickness(0, 0, 0, 4) };
             rWikiRand  = new CheckBox { Content = "Wikipedia random articles", IsChecked = true, Margin = new Thickness(0, 0, 0, 4) };
             rSimpleWiki= new CheckBox { Content = "Simple English Wikipedia (Clear English Baseline)", IsChecked = true, Margin = new Thickness(0, 0, 0, 4) };
@@ -1410,6 +1312,7 @@ namespace ACTU
                             });
                         });
                     RefreshResearchFeedUi(true);
+                    ShowWorkspaceView("02", 1);
                     return;
                 }
                 GgufCatalogEntry tc = LlamaEngine.Catalog[Math.Max(0, rTeacher.SelectedIndex)];
@@ -1427,6 +1330,7 @@ namespace ACTU
                     rBooks.IsChecked == true, rWikt.IsChecked == true,
                     tc.FileName, tc.DirectUrl, 99);
                 RefreshResearchFeedUi(true);
+                if (ResearchEngine.IsRunning) ShowWorkspaceView("02", 1);
             });
             left.Children.Add(rStartBtn);
 
@@ -1442,7 +1346,7 @@ namespace ACTU
                 try { ResearchEngine.ClearAll(); RefreshResearchFeedUi(true); }
                 catch (Exception ex) { MessageBox.Show(ex.Message, "Could not reset scraper"); }
             };
-            left.Children.Add(WpfTheme.ThreeCol(rPauseBtn, rStopBtn, rClearBtn, 6));
+            left.Children.Add(rClearBtn);
             rVerifyNowBtn = WpfTheme.Btn("Verify Pending With AI", "WarnBtn"); rVerifyNowBtn.Margin = new Thickness(0, 6, 0, 0);
             rVerifyNowBtn.Click += new RoutedEventHandler(delegate(object s, RoutedEventArgs e)
             {
@@ -1461,7 +1365,7 @@ namespace ACTU
             Grid verifyActions = WpfTheme.TwoCol(rVerifyNowBtn, accAllBtn, 6);
             left.Children.Add(verifyActions);
 
-            UIElement liveQueueHeader = WpfTheme.SectionHeader("Steer Live Queue (+ Add Topic)", null);
+            UIElement liveQueueHeader = WpfTheme.SectionHeader("Add a research topic", null);
             left.Children.Add(liveQueueHeader);
             DockPanel injRow = new DockPanel { Margin = new Thickness(0, 0, 0, 8) };
             Button injBtn = WpfTheme.Btn("+ Queue", "OkBtn"); injBtn.Margin = new Thickness(6, 0, 0, 0);
@@ -1472,7 +1376,7 @@ namespace ACTU
 
             rFilter = MakeCombo(new string[] { "Show All Scraped Items", "Verified Only (Saved to knowledge\\)", "Auto Deep-Dived Only", "Rejected Only" }, 0);
             rFilter.SelectionChanged += new SelectionChangedEventHandler(delegate(object s, SelectionChangedEventArgs e) { RefreshResearchFeedUi(true); });
-            StackPanel webFilterField = WpfTheme.Field("Filter Live Feed", rFilter);
+            StackPanel webFilterField = WpfTheme.Field("Filter results", rFilter);
             left.Children.Add(webFilterField);
 
             Button expRep = WpfTheme.Btn("Export Verified Report (.MD)", null); expRep.Margin = new Thickness(0, 6, 0, 0);
@@ -1520,7 +1424,7 @@ namespace ACTU
             rTimeOuter = WpfTheme.MeterBar(out rTimeFill, 6);
             rCapOuter  = WpfTheme.MeterBar(out rCapFill, 6);
             rCapFill.SetResourceReference(Border.BackgroundProperty, "OkBrush");
-            StackPanel timeF = WpfTheme.Field("Scrape Time Elapsed vs Budget", rTimeOuter);
+            StackPanel timeF = WpfTheme.Field("Elapsed time", rTimeOuter);
             Grid.SetColumn(timeF, 0);
             dualMeters.Children.Add(timeF);
             StackPanel capF = WpfTheme.Field("knowledge\\ Storage Used vs Cap", rCapOuter);
@@ -1555,9 +1459,12 @@ namespace ACTU
                 RefreshResearchFeedUi(true);
             };
 
-            Grid.SetColumn(leftBd, 0); Grid.SetColumn(rightDock, 1);
-            split.Children.Add(leftBd); split.Children.Add(rightDock);
-            RegisterModule("02", split);
+            leftBd.BorderThickness = new Thickness(0);
+            var researchActions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            rPauseBtn.Margin = new Thickness(0, 0, 8, 0);
+            researchActions.Children.Add(rPauseBtn);
+            researchActions.Children.Add(rStopBtn);
+            RegisterTabbedWorkspace("02", researchActions, new[] { "Sources and limits", "Activity and results" }, leftBd, rightDock);
         }
 
         private Border MakeStatCell6(string k, string v, out TextBlock valRef, int col, string valBrushKey)
@@ -1737,10 +1644,6 @@ namespace ACTU
         // =============================================================
         private void BuildModule03Workbench()
         {
-            Grid g = new Grid();
-            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(216) });
-            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(284) });
 
             // Left Sessions Sidebar
             Border sBd = new Border { BorderThickness = new Thickness(0, 0, 1, 0) };
@@ -1836,7 +1739,7 @@ namespace ACTU
             cStreamPanel = new StackPanel { Margin = new Thickness(18, 14, 18, 14) };
             cStreamScroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = cStreamPanel };
             cDock.Children.Add(cStreamScroll);
-            AppendChatCard("WORKBENCH READY", "Ctrl+Enter to send. Every code block has a live local RUN button (Python/PowerShell) + COPY. Commands: /write file.txt text | /search word | /run cmd | 'remember ...'", false, "READY");
+            AppendChatCard("Start a conversation", "Choose a model above, then write a message. Quick prompts and file attachments are available next to the composer.", false, "");
 
             // Right Inspector
             Border iBd = new Border { BorderThickness = new Thickness(1, 0, 0, 0) };
@@ -1845,10 +1748,10 @@ namespace ACTU
             ScrollViewer iScroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Padding = new Thickness(14) };
             StackPanel insp = new StackPanel();
 
-            insp.Children.Add(WpfTheme.SectionHeader("Active Trained AI", null));
+            insp.Children.Add(WpfTheme.SectionHeader("Model", null));
             cAgentCombo = new ComboBox();
             cAgentCombo.SelectionChanged += new SelectionChangedEventHandler(delegate(object s, SelectionChangedEventArgs e) { OnChatAgentChanged(); });
-            insp.Children.Add(cAgentCombo);
+
             UsePersistentNative = UserSettings.KeepNativeModelWarm;
             ComboBox runtimeChooser = cNativeRuntime = MakeCombo(new[] { "ACTU runtime (keep Native model warm)", "Compatibility runtime" }, UsePersistentNative ? 0 : 1);
             runtimeChooser.SelectionChanged += delegate
@@ -1886,7 +1789,7 @@ namespace ACTU
             });
             insp.Children.Add(delAg);
 
-            insp.Children.Add(WpfTheme.SectionHeader("Autonomous Tools", null));
+            insp.Children.Add(WpfTheme.SectionHeader("Tool access", null));
             cUseWeb = new CheckBox { Content = "Live Internet + URL Reader", IsChecked = true, Margin = new Thickness(0, 0, 0, 6) };
             cUseDisk = new CheckBox { Content = "Local Storage Read/List/Write", IsChecked = true, Margin = new Thickness(0, 0, 0, 6) };
             cAllowShell = new CheckBox { Content = "Enable /run PowerShell", IsChecked = false, Margin = new Thickness(0, 0, 0, 6) };
@@ -1900,7 +1803,7 @@ namespace ACTU
             DockPanel.SetDock(bRp, Dock.Right);
             cRootPath = new TextBox { Text = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) };
             rp.Children.Add(bRp); rp.Children.Add(cRootPath);
-            insp.Children.Add(WpfTheme.Field("Storage Root Path", rp));
+            insp.Children.Add(WpfTheme.Field("File workspace", rp));
 
             cRagCombo = new ComboBox(); cRagCombo.Items.Add("(None)"); cRagCombo.SelectedIndex = 0;
             insp.Children.Add(WpfTheme.Field("Attach Offline Knowledge RAG", cRagCombo));
@@ -1912,7 +1815,7 @@ namespace ACTU
                 "Deep Verify (Think + Self-Critique Pass)",
                 "Multi-Angle Synthesis (2 Angles -> Best)"
             }, 0);
-            insp.Children.Add(WpfTheme.Field("AI Thinking & Reasoning Engine", cThinkMode));
+            insp.Children.Add(WpfTheme.Field("Response mode", cThinkMode));
             insp.Children.Add(WpfTheme.SliderRow("Live Temperature", 0.0, 1.5, 0.72, 0.05, "", out cTempSlider, out dt, null));
 
             cSysOver = new TextBox { AcceptsReturn = true, Height = 46, TextWrapping = TextWrapping.Wrap };
@@ -1932,9 +1835,12 @@ namespace ACTU
             iScroll.Content = insp;
             iBd.Child = iScroll;
 
-            Grid.SetColumn(sBd, 0); Grid.SetColumn(cDock, 1); Grid.SetColumn(iBd, 2);
-            g.Children.Add(sBd); g.Children.Add(cDock); g.Children.Add(iBd);
-            RegisterModule("03", g);
+            sBd.BorderThickness = new Thickness(0);
+            iBd.BorderThickness = new Thickness(0);
+            cAgentCombo.MinWidth = 200;
+            cAgentCombo.MaxWidth = 320;
+            System.Windows.Automation.AutomationProperties.SetName(cAgentCombo, "Chat model");
+            RegisterTabbedWorkspace("03", cAgentCombo, new[] { "Conversation", "History", "Model settings" }, cDock, sBd, iBd);
         }
 
         public void OpenActuFile(string file)
@@ -2312,7 +2218,20 @@ namespace ACTU
                 {
                     if (sp.EnableLongTermMemory) ToolsAndMemory.AutoRememberIfRequested(sp.Name, msg);
 
-                    if (sp.TrainingMode == "scratch" && !string.IsNullOrEmpty(sp.ScratchCheckpointPath) && File.Exists(sp.ScratchCheckpointPath))
+                    bool scratch = sp.TrainingMode == "scratch";
+                    bool hasCheckpoint = scratch && File.Exists(sp.ScratchCheckpointPath);
+                    bool hasOwnGguf = scratch && !sp.ActuNativeOnly && File.Exists(sp.ScratchGgufPath);
+                    if (scratch && !hasCheckpoint && !hasOwnGguf)
+                    {
+                        Ui(delegate
+                        {
+                            cStreamPanel.Children.Remove(liveCard);
+                            AppendChatCard(sp.Name, "The trained checkpoint for this model is missing. Restore it or import the model again.",
+                                false, "Model file missing");
+                        });
+                        return;
+                    }
+                    if (hasCheckpoint)
                     {
                         Stopwatch sw = Stopwatch.StartNew();
                         string identity = sp.ActuNativeOnly ? TeacherCurriculum.IdentityAnswer(sp, msg) : "";
@@ -2332,7 +2251,8 @@ namespace ACTU
                         return;
                     }
 
-                    string gguf = System.IO.Path.IsPathRooted(sp.BaseGgufFile) ? sp.BaseGgufFile : System.IO.Path.Combine(LlamaEngine.GgufDir, sp.BaseGgufFile);
+                    string gguf = hasOwnGguf ? sp.ScratchGgufPath : System.IO.Path.IsPathRooted(sp.BaseGgufFile)
+                        ? sp.BaseGgufFile : System.IO.Path.Combine(LlamaEngine.GgufDir, sp.BaseGgufFile);
                     if (!LlamaEngine.StartModel(gguf, sp.LoraAdapterPath, sp.ContextLen, sp.GpuLayers, null))
                     {
                         Ui(delegate() { cStreamPanel.Children.Remove(liveCard); AppendChatCard("ENGINE ERROR", "Could not start llama-server for " + sp.BaseGgufFile, false, "ERROR"); });
