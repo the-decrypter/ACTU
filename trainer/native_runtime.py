@@ -20,11 +20,11 @@ def main():
             raise RuntimeError("The ACTU teacher requires CUDA.")
         checkpoint = torch.load(args.checkpoint, map_location="cpu", weights_only=True)
         version = checkpoint.get("format")
-        if version not in {"actu-bpe-v1", "actu-native-v1", "actu-custom-llama-v1"}:
+        if version not in {"actu-bpe-v1", "lmt-llama-v1", "actu-native-v1", "actu-custom-llama-v1"}:
             raise ValueError("This model requires the legacy scratch runtime.")
         tokenizer = Tokenizer.from_str(checkpoint["tokenizer"])
         tokenizer.encode_special_tokens = True
-        constructor = CustomStudent if version == "actu-custom-llama-v1" else ScratchStudent
+        constructor = CustomStudent if version in ("actu-custom-llama-v1","lmt-llama-v1") else ScratchStudent
         model = constructor(**checkpoint["config"])
         model.load_state_dict(checkpoint["state_dict"])
         model.to(device).eval()

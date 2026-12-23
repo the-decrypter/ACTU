@@ -8,6 +8,8 @@ namespace ACTU
     public sealed class AppSettings
     {
         public bool CheckForUpdatesAtLaunch = true;
+        public bool Advanced, Configured, Light;
+        public int Profile;
         public string PublicDatasetPairBudget = "";
         public bool DefaultNativeTraining = false;
         public bool KeepNativeModelWarm = true;
@@ -47,6 +49,13 @@ namespace ACTU
                 string preference = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "setup_profile.txt");
                 if (File.Exists(preference) && (!saved || File.GetLastWriteTimeUtc(preference) > File.GetLastWriteTimeUtc(SettingsPath)))
                     settings.DefaultNativeTraining = File.ReadAllText(preference).Trim() == "native";
+                string setup=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"workspace.txt");
+                if(File.Exists(setup) && (!saved || File.GetLastWriteTimeUtc(setup)>File.GetLastWriteTimeUtc(SettingsPath))){
+                    string value=File.ReadAllText(setup).Trim();
+                    if(value.Length==2 && "01".Contains(value.Substring(0,1)) && "012".Contains(value.Substring(1))){
+                        settings.Advanced=value[0]=='1';settings.Profile=value[1]-'0';settings.Configured=true;
+                    }
+                }
             }
             catch (Exception ex)
             {

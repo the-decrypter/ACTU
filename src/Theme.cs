@@ -7,9 +7,9 @@ namespace ACTU
 {
     public static class Theme
     {
-        public const string AppName = "ACTU";
-        public const string AppFullName = "AI Creation Tool for the User";
-        public const string AppVersion = "7.0.0";
+        public const string AppName = "LMT";
+        public const string AppFullName = "Local Model Trainer";
+        public const string AppVersion = "7.1.0";
 
         [DllImport("dwmapi.dll")]
         private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);

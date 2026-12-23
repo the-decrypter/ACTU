@@ -516,7 +516,7 @@ def run_qlora_training(args):
     scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, lr_lambda)
 
     print(f"[TRAINER] Starting REAL backpropagation: {total_steps} steps ({opt_name}, Cosine Warmup LR={args.learning_rate})...", flush=True)
-    start_t = time.time()
+    start_t = time.monotonic()
     step = 0
     running_loss = 0.0
     accum_count = 0
@@ -547,7 +547,7 @@ def run_qlora_training(args):
                 running_loss = 0.0
                 accum_count = 0
 
-                elapsed = time.time() - start_t
+                elapsed = time.monotonic() - start_t
                 sec_per_step = elapsed / max(1, step)
                 eta = sec_per_step * max(0, total_steps - step)
                 emit("TRAINING_WEIGHTS", step, total_steps, avg_loss, eta,
@@ -710,7 +710,7 @@ def run_scratch_baby_gpt(args):
     tokenizer = build_tokenizer(pairs[heldout:], args.scratch_vocab)
     config = {"vocab": tokenizer.get_vocab_size(), "context": args.scratch_context, "width": args.scratch_width,
               "heads": 8, "layers": args.scratch_layers}
-    architecture = ScratchStudent if args.native_artifact else CustomStudent
+    architecture = CustomStudent
     model = architecture(**config).to(device)
     examples = [training_example(tokenizer, q, a, config["context"]) for q, a in pairs]
     validation, training = examples[:heldout], examples[heldout:]
@@ -726,10 +726,10 @@ def run_scratch_baby_gpt(args):
     english_steps = min(args.scratch_english_steps, steps // 3) if warmup else 0
     print(f"[SCRATCH] English-first warmup: {english_steps} steps; instruction training follows.", flush=True)
     best = float("inf")
-    mode = "actu-native-v1" if args.native_artifact else "actu-custom-llama-v1"
-    filename = f"{args.agent_name}.actumodel" if args.native_artifact else f"{args.agent_name}-scratch.pt"
+    mode = "lmt-llama-v1" if args.native_artifact else "actu-custom-llama-v1"
+    filename = f"{args.agent_name}.lmt" if args.native_artifact else f"{args.agent_name}-scratch.pt"
     outfile = Path(args.output_dir) / filename
-    start = time.time()
+    start = time.monotonic()
     for step in range(1, steps + 1):
         model.train()
         opt.zero_grad(set_to_none=True)
@@ -742,8 +742,8 @@ def run_scratch_baby_gpt(args):
         torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
         opt.step()
         schedule.step()
-        if step == 1 or step % 20 == 0:
-            eta = (time.time() - start) / step * (steps - step)
+        if step == 1 or step == steps or step % 20 == 0:
+            eta = (time.monotonic() - start) / step * (steps - step)
             emit("TRAINING_SCRATCH", step, steps, loss.item(), eta, f"Scratch step {step}/{steps} | loss {loss.item():.3f}")
         if (step > english_steps and step % 100 == 0) or step == steps:
             model.eval()
@@ -758,7 +758,7 @@ def run_scratch_baby_gpt(args):
                             "state_dict": model.state_dict(), "validation_loss": best}, staging)
                 staging.replace(outfile)
     if args.native_artifact:
-        emit("DONE", steps, steps, best, 0, "ACTU Native model saved for Workbench.")
+        emit("DONE", steps, steps, best, 0, "LMT model saved for Workbench.")
         print(f"SCRATCH_PT_OUTPUT={outfile}", flush=True)
         return
     checkpoint = torch.load(outfile, map_location=device, weights_only=True)

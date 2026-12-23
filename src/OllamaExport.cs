@@ -21,9 +21,9 @@ namespace ACTU
 
         private static string IdentityPrompt(ChildAiSpec agent)
         {
-            string name = Regex.Replace(agent.Name ?? "ACTU Model", @"[\s""\p{C}]+", " ").Trim();
+            string name = Regex.Replace(agent.Name ?? "LMT Model", @"[\s""\p{C}]+", " ").Trim();
             string purpose = Regex.Replace(agent.Purpose ?? "", @"[\s""\p{C}]+", " ").Trim();
-            return "Your name is " + (name.Length == 0 ? "ACTU Model" : name) +
+            return "Your name is " + (name.Length == 0 ? "LMT Model" : name) +
                 ". Use this name when asked who you are." +
                 (purpose.Length > 0 ? " Your purpose is: " + purpose : "");
         }
@@ -55,7 +55,6 @@ namespace ACTU
         public static string ImportLocal(ChildAiSpec agent)
         {
             string basePath, adapter;
-            bool standalone = GetWeights(agent, out basePath, out adapter);
             var json = new JavaScriptSerializer();
             string name = GetModelName(agent.Name);
             try
@@ -65,7 +64,7 @@ namespace ACTU
                 {
                     if (string.Equals(Convert.ToString(model["name"]), name + ":latest", StringComparison.OrdinalIgnoreCase))
                     {
-                        name += "-" + Guid.NewGuid().ToString("N").Substring(0, 8);
+                        name += "-" + Guid.NewGuid().ToString("N");
                         break;
                     }
                 }
@@ -75,28 +74,17 @@ namespace ACTU
                 throw new InvalidOperationException("Open the Ollama desktop app, then use Add to Ollama Chat in Workbench.");
             }
 
-            string mergedPath = "";
-            try
+            bool standalone = GetWeights(agent, out basePath, out adapter);
+            if(agent.ActuNativeOnly || !standalone)
             {
-                if (!standalone)
-                {
-                    string cache = Path.Combine(LlamaEngine.AppDataDir, "ollama-import");
-                    Directory.CreateDirectory(cache);
-                    mergedPath = Path.Combine(cache, Guid.NewGuid().ToString("N") + ".gguf");
-                    MergeAdapter(agent, adapter, mergedPath);
-                    basePath = mergedPath;
-                }
-                return Register(name, agent, basePath, standalone, json);
+                string cache = Path.Combine(LlamaEngine.AppDataDir, "ollama-import",Guid.NewGuid().ToString("N"));
+                Directory.CreateDirectory(cache);
+                string generated = Path.Combine(cache,"model.gguf");
+                if(agent.ActuNativeOnly) ConvertCheckpoint(agent,generated);
+                else MergeAdapter(agent,adapter,generated);
+                basePath=generated;
             }
-            finally
-            {
-                if (!string.IsNullOrEmpty(mergedPath))
-                {
-                    try { File.Delete(mergedPath); }
-                    catch (IOException) { }
-                    catch (UnauthorizedAccessException) { }
-                }
-            }
+            return Register(name, agent, basePath, standalone, json);
         }
 
         private static string Register(string name, ChildAiSpec agent, string basePath, bool standalone, JavaScriptSerializer json)
@@ -146,7 +134,7 @@ namespace ACTU
             string peft = Path.Combine(Path.GetDirectoryName(adapter), "peft_adapter");
             if (string.IsNullOrEmpty(python) || !File.Exists(Path.Combine(peft, "adapter_model.safetensors")) ||
                 !File.Exists(Path.Combine(peft, "adapter_config.json")))
-                throw new InvalidOperationException("Ollama requires merged weights. ACTU needs the original PEFT adapter files to merge this model.");
+                throw new InvalidOperationException("Ollama requires merged weights. LMT needs the original PEFT adapter files to merge this model.");
             string script = Path.Combine(ForgeEngine.TrainerDir, "train_student.py");
             string args = "\"" + script + "\" --merge-ollama \"" + peft + "\" --merged-output \"" + output
                 + "\" --base-model-id \"" + agent.StudentHfRepoId + "\"";
@@ -154,7 +142,7 @@ namespace ACTU
             int exit = HardwareEngine.RunProcessStreamingCancellable(python, args,
                 delegate(string line) { if (!string.IsNullOrWhiteSpace(line)) details = line.Trim(); }, null);
             if (exit != 0 || !File.Exists(output))
-                throw new InvalidOperationException("ACTU could not merge the trained model for Ollama. " + details);
+                throw new InvalidOperationException("LMT could not merge the trained model for Ollama. " + details);
         }
 
         private static string UploadBlob(string file)
@@ -184,9 +172,24 @@ namespace ACTU
             }
         }
 
+        private static void ConvertCheckpoint(ChildAiSpec agent, string output)
+        {
+                string source=agent.ScratchCheckpointPath;
+                string python=ForgeEngine.GetTrainerPythonExe();
+                if(!File.Exists(source)||!File.Exists(python))throw new InvalidOperationException("Check the checkpoint and trainer installation.");
+                string script=Path.Combine(ForgeEngine.TrainerDir,"export_lmt.py");
+                if(File.Exists(output))throw new IOException("Choose a new export destination.");
+                string last="";
+                int exit=HardwareEngine.RunProcessStreamingCancellable(python,"\""+script+"\" \""+source+"\" \""+output+"\" --noncommercial",delegate(string line){if(!string.IsNullOrWhiteSpace(line))last=line;},null);
+                if(exit!=0||!File.Exists(output))throw new InvalidOperationException("Conversion failed. "+last);
+                 
+        }
+
         private static bool GetWeights(ChildAiSpec agent, out string basePath, out string adapter)
         {
-            if (agent.ActuNativeOnly) throw new InvalidOperationException("ACTU Native models open in ACTU Workbench. Choose the GGUF training format for Ollama.");
+            if(agent.ActuNativeOnly){
+                basePath=null;adapter=null;return true;
+            }
             bool standalone = !string.IsNullOrEmpty(agent.ScratchGgufPath) && File.Exists(agent.ScratchGgufPath);
             basePath = standalone ? agent.ScratchGgufPath : Path.Combine(LlamaEngine.GgufDir, agent.BaseGgufFile ?? "");
             adapter = standalone ? "" : agent.LoraAdapterPath;
@@ -207,7 +210,8 @@ namespace ACTU
             string staging = package + ".building";
             Directory.CreateDirectory(staging);
             string destinationModel = Path.Combine(staging, "model.gguf");
-            if (standalone) File.Copy(basePath, destinationModel);
+            if(agent.ActuNativeOnly) ConvertCheckpoint(agent,destinationModel);
+            else if (standalone) File.Copy(basePath, destinationModel);
             else MergeAdapter(agent, adapter, destinationModel);
             StringBuilder modelfile = new StringBuilder("FROM ./model.gguf\n");
             modelfile.Append("SYSTEM \"\"\"").Append(IdentityPrompt(agent)).Append("\"\"\"\n");

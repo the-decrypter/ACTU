@@ -123,8 +123,8 @@ namespace ACTU
             {
                 if (reset) { Environment.ExitCode = 2; return; }
                 if (!DesignPreview && openPath != null && ForwardOpenFile(openPath)) return;
-                MessageBox.Show("ACTU is already running! Check your Windows System Tray (bottom-right arrow) to open it.",
-                    "ACTU Already Running", MessageBoxButton.OK, MessageBoxImage.Information);
+                MessageBox.Show("LMT or ACTU is already running! Check your Windows System Tray (bottom-right arrow) to open it.",
+                    "LMT already running", MessageBoxButton.OK, MessageBoxImage.Information);
                 return;
             }
 
@@ -161,7 +161,7 @@ namespace ACTU
             catch (Exception ex)
             {
                 LogCrash("Knowledge migration", ex);
-                MessageBox.Show("ACTU could not prepare the sorted knowledge folder. " + ex.Message, "ACTU knowledge storage");
+                MessageBox.Show("LMT could not prepare the sorted knowledge folder. " + ex.Message, "ACTU knowledge storage");
                 return;
             }
 

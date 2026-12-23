@@ -91,7 +91,7 @@ namespace ACTU
         protected CheckBox cUseWeb, cUseDisk, cAllowShell, cVoiceTts, cAutoAgent;
         protected Slider cTempSlider;
         protected TextBlock cBadgeLbl;
-        protected Button cSendBtn, cStopGenBtn;
+        protected Button cSendBtn, cStopGenBtn; private Button chatImport;
         protected TextBlock cAttachLbl;
         protected ComboBox cPromptLib;
         protected string PendingFileAttachmentPath = "";
@@ -102,7 +102,7 @@ namespace ACTU
 
         public MainWindow()
         {
-            this.Title = Program.DesignPreview ? "ACTU v7 - Design preview" : "ACTU v" + Theme.AppVersion;
+            this.Title = Program.DesignPreview ? "LMT 7.1 - Design preview" : "LMT v" + Theme.AppVersion;
             Rect workArea = SystemParameters.WorkArea;
             this.MinWidth = Math.Min(1000, workArea.Width);
             this.MinHeight = Math.Min(600, workArea.Height);
@@ -131,7 +131,7 @@ namespace ACTU
             this.Closed += delegate { Application.Current.Shutdown(); };
             this.PreviewKeyDown += new KeyEventHandler(OnWindowKeyDown);
 
-            WpfTheme.SetThemeMode(Application.Current, null, true);
+            WpfTheme.SetThemeMode(Application.Current, null, UserSettings.Light);
             SetupTray();
             BuildRootShell();
             BuildModule01Train();
@@ -143,25 +143,25 @@ namespace ACTU
             BuildModule07Rag();
             BuildModule08TestLab();
             BuildModule09Hardware();
-            BuildModule10GpuUnlock();
+            BuildDiagnostics();
             BuildModule11Updates();
             BuildModule12ApiServer();
             BuildModule13MultiAgent();
             BuildModule14Toolbox();
-            BuildDashboardPages();
-            RegisterPaletteCommands();
+            BuildDashboardPages(); ApplyProfile(true); if(!UserSettings.Configured && !Program.DesignPreview) Loaded += delegate { PreferencesDialog(); };
 
-            SwitchModule("home", "Home");
+
+            SwitchModule("01", "Training");
 
             UiPollTimer = new DispatcherTimer();
-            UiPollTimer.Interval = TimeSpan.FromMilliseconds(850);
+            UiPollTimer.Interval = TimeSpan.FromMilliseconds(500);
             UiPollTimer.Tick += new EventHandler(OnUiPollTick);
             UiPollTimer.Start();
 
             RefreshAllDropdowns();
-            RefreshUsbDrives();
+            
             RefreshHardwareAsync();
-            hAutoChk.IsChecked = true;
+            hAutoChk.IsChecked = false;
             if (UserSettings.CheckForUpdatesAtLaunch) CheckReleases(false);
         }
 
@@ -182,14 +182,14 @@ namespace ACTU
                 TrayIcon.Icon = File.Exists(ico) ? new System.Drawing.Icon(ico) : System.Drawing.SystemIcons.Application;
             }
             catch { TrayIcon.Icon = System.Drawing.SystemIcons.Application; }
-            TrayIcon.Text = "ACTU v" + Theme.AppVersion + " (Native DirectX Desktop)";
+            TrayIcon.Text = "LMT v" + Theme.AppVersion + " (Native DirectX Desktop)";
             TrayIcon.Visible = true;
 
             WF.ContextMenu cm = new WF.ContextMenu();
-            cm.MenuItems.Add("Open ACTU Workstation", new EventHandler(delegate(object s, EventArgs e) { Ui(ShowAndFocus); }));
-            cm.MenuItems.Add("Open ACTU Data Folder", new EventHandler(delegate(object s, EventArgs e) { Process.Start("explorer.exe", LlamaEngine.AppDataDir); }));
+            cm.MenuItems.Add("Open Local Model Trainer", new EventHandler(delegate(object s, EventArgs e) { Ui(ShowAndFocus); }));
+            cm.MenuItems.Add("Open LMT data folder", new EventHandler(delegate(object s, EventArgs e) { Process.Start("explorer.exe", LlamaEngine.AppDataDir); }));
             cm.MenuItems.Add("-");
-            cm.MenuItems.Add("Exit ACTU", new EventHandler(delegate(object s, EventArgs e)
+            cm.MenuItems.Add("Exit LMT", new EventHandler(delegate(object s, EventArgs e)
             {
                 Ui(delegate()
                 {
@@ -238,129 +238,14 @@ namespace ACTU
         }
 
         // =============================================================
-        // MATTE-INDUSTRIAL SHELL (IDENTICAL TO v2.0.0 LAYOUT)
+        // Window and keyboard commands
         // =============================================================
         private void BuildRootShell()
         {
             Grid rootLayer = new Grid();
             rootLayer.SetResourceReference(Grid.BackgroundProperty, "BgBrush");
 
-            Grid shell = new Grid();
-            shell.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(228) });
-            shell.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-
-            // LEFT RAIL
-            Border rail = new Border { BorderThickness = new Thickness(0, 0, 1, 0) };
-            rail.SetResourceReference(Border.BackgroundProperty, "SurfaceBrush");
-            rail.SetResourceReference(Border.BorderBrushProperty, "LineBrush");
-
-            DockPanel railDock = new DockPanel();
-
-            StackPanel brand = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(27, 29, 12, 26) };
-            brand.Children.Add(BrandMark(42));
-            brand.Children.Add(DashboardText("ACTU v7", 20, "InkBrush", true, new Thickness(14, 6, 0, 0)));
-            DockPanel.SetDock(brand, Dock.Top);
-            railDock.Children.Add(brand);
-
-            // Rail Footer (Live Engine + VRAM + Theme + Ctrl+K)
-            Border rFoot = new Border { BorderThickness = new Thickness(0, 1, 0, 0), Padding = new Thickness(12, 10, 12, 10) };
-            rFoot.SetResourceReference(Border.BorderBrushProperty, "LineBrush");
-            StackPanel rfStack = new StackPanel();
-
-            DockPanel hwRow = new DockPanel { Margin = new Thickness(0, 0, 0, 5) };
-            RailVramLbl = new TextBlock { Text = "-- / 8G", FontFamily = WpfTheme.FontMono, FontSize = 10.5 };
-            RailVramLbl.SetResourceReference(TextBlock.ForegroundProperty, "MutedBrush");
-            DockPanel.SetDock(RailVramLbl, Dock.Right);
-            hwRow.Children.Add(RailVramLbl);
-
-            StackPanel ledRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-            RailLed = new Border { Width = 7, Height = 7, Margin = new Thickness(0, 0, 6, 0) };
-            RailLed.SetResourceReference(Border.BackgroundProperty, "OkBrush");
-            RailStatusLbl = new TextBlock { Text = "Engine Ready", FontFamily = WpfTheme.FontMono, FontSize = 10.5 };
-            RailStatusLbl.SetResourceReference(TextBlock.ForegroundProperty, "InkBrush");
-            ledRow.Children.Add(RailLed); ledRow.Children.Add(RailStatusLbl);
-            hwRow.Children.Add(ledRow);
-
-            RailVramOuter = WpfTheme.MeterBar(out RailVramFill, 5);
-            RailVramOuter.Margin = new Thickness(0, 0, 0, 8);
-
-            ThemeToggleBtn = WpfTheme.Btn("Paper", null);
-            ThemeToggleBtn.Padding = new Thickness(6, 4, 6, 4);
-            ThemeToggleBtn.FontSize = 11;
-            ThemeToggleBtn.Click += new RoutedEventHandler(delegate(object s, RoutedEventArgs e)
-            {
-                WpfTheme.SetThemeMode(Application.Current, this, !WpfTheme.IsPaperMode);
-                ThemeToggleBtn.Content = WpfTheme.IsPaperMode ? "Graphite" : "Paper";
-            });
-
-            Button cmdBtn = WpfTheme.Btn("Ctrl+K", null);
-            cmdBtn.Padding = new Thickness(6, 4, 6, 4);
-            cmdBtn.FontSize = 11;
-            cmdBtn.Click += new RoutedEventHandler(delegate(object s, RoutedEventArgs e) { OpenCommandPalette(); });
-
-            rfStack.Children.Add(hwRow);
-            rfStack.Children.Add(RailVramOuter);
-            rfStack.Children.Add(WpfTheme.TwoCol(ThemeToggleBtn, cmdBtn, 6));
-            rFoot.Child = rfStack;
-            DockPanel.SetDock(rFoot, Dock.Bottom);
-            rFoot.Visibility = Visibility.Collapsed;
-            railDock.Children.Add(rFoot);
-
-            // Rail Nav Items
-            ScrollViewer navScroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
-            StackPanel navStack = new StackPanel { Margin = new Thickness(0, 6, 0, 6) };
-
-            navStack.Margin = new Thickness(16, 4, 14, 12);
-            AddNavItem(navStack, "home", "Home", "Home", "");
-            AddNavItem(navStack, "06", "Browse", "Browse models", "");
-            NavUpdBadge = AddNavItem(navStack, "11", "Settings", "Settings & updates", "");
-            AddNavGroup(navStack, "Files");
-            AddNavItem(navStack, "models", "Models", "Your models", "");
-            AddNavItem(navStack, "07", "Knowledge", "Knowledge", "");
-            AddNavItem(navStack, "more", "More", "More tools", "");
-            NavTrainBadge = new TextBlock();
-            NavResBadge = new TextBlock();
-            NavDsBadge = new TextBlock();
-            NavApiBadge = new TextBlock();
-
-            navScroll.Content = navStack;
-            railDock.Children.Add(navScroll);
-            rail.Child = railDock;
-
-            // RIGHT MAIN COLUMN (Topbar + Module Host)
-            DockPanel mainDock = new DockPanel();
-
-            DockPanel topBar = new DockPanel { Margin = new Thickness(28, 10, 32, 0), MinHeight = 44 };
-            Button update = DashboardButton("Check for updates", delegate
-            {
-                SwitchModule("11", "Settings & updates");
-                CheckReleases(true);
-            }, true);
-            DockPanel.SetDock(update, Dock.Right);
-            topBar.Children.Add(update);
-            StackPanel tabs = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-            DashboardToolsTab = DashboardButton("Tools", delegate { SwitchModule("home", "Home"); }, false);
-            DashboardHelpTab = DashboardButton("Help", delegate { SwitchModule("help", "Help"); }, false);
-            tabs.Children.Add(DashboardToolsTab);
-            tabs.Children.Add(DashboardHelpTab);
-            DockPanel.SetDock(tabs, Dock.Left);
-            topBar.Children.Add(tabs);
-            TopCodeLbl = new TextBlock();
-
-            TopActiveLbl = new TextBlock();
-            TopSpeedLbl = new TextBlock();
-            DockPanel.SetDock(topBar, Dock.Top);
-            mainDock.Children.Add(topBar);
-
-            ModuleHost = new Grid();
-            ModuleHost.SetResourceReference(Grid.BackgroundProperty, "BgBrush");
-            mainDock.Children.Add(ModuleHost);
-
-            Grid.SetColumn(rail, 0);
-            Grid.SetColumn(mainDock, 1);
-            shell.Children.Add(rail);
-            shell.Children.Add(mainDock);
-
+            var shell=StudioShell();
             // Command Palette Modal Overlay (Ctrl+K)
             PaletteOverlay = new Border { Background = new SolidColorBrush(Color.FromArgb(180, 0, 0, 0)), Visibility = Visibility.Collapsed };
             PaletteOverlay.MouseDown += new MouseButtonEventHandler(delegate(object s, MouseButtonEventArgs e)
@@ -385,30 +270,6 @@ namespace ACTU
             this.Content = rootLayer;
         }
 
-        private void AddNavGroup(StackPanel parent, string text)
-        {
-            parent.Children.Add(DashboardText(text, 15, "InkBrush", true, new Thickness(16, 24, 0, 8)));
-        }
-
-        private TextBlock AddNavItem(StackPanel parent, string code, string label, string title, string badge)
-        {
-            var row = new StackPanel { Orientation = Orientation.Horizontal };
-            var icon = DashboardIcon(code, 22, "InkBrush");
-            icon.Margin = new Thickness(0, 0, 16, 0);
-            row.Children.Add(icon);
-            row.Children.Add(DashboardText(label, 16, "InkBrush", false, new Thickness(0)));
-            var button = DashboardButton(row, delegate { SwitchModule(code, title); }, false);
-            button.Tag = code;
-            button.HorizontalContentAlignment = HorizontalAlignment.Left;
-            button.HorizontalAlignment = HorizontalAlignment.Stretch;
-            button.Padding = new Thickness(16, 9, 12, 9);
-            button.Margin = new Thickness(0, 0, 0, 3);
-            System.Windows.Automation.AutomationProperties.SetName(button, label);
-            NavButtons.Add(button);
-            parent.Children.Add(button);
-            return new TextBlock { Text = badge };
-        }
-
         protected void RegisterModule(string code, FrameworkElement panel)
         {
             if (code.Length == 2 && char.IsDigit(code[0])) panel = FrameWorkspace(code, panel);
@@ -419,18 +280,12 @@ namespace ACTU
 
         protected void SwitchModule(string code, string title)
         {
+            if(code=="home")code="01";
+            if(AdvancedOnly(code)&&!UserSettings.Advanced){MessageBox.Show("Choose Advanced in Settings to use this tool.");return;}
             foreach (KeyValuePair<string, FrameworkElement> kv in ModulePanels)
                 kv.Value.Visibility = (kv.Key == code) ? Visibility.Visible : Visibility.Collapsed;
 
-            foreach (Button item in NavButtons)
-            {
-                if ((string)item.Tag == code) item.SetResourceReference(Button.BackgroundProperty, "SignalSoftBrush");
-                else item.Background = Brushes.Transparent;
-            }
-            DashboardToolsTab.Background = Brushes.Transparent;
-            DashboardHelpTab.Background = Brushes.Transparent;
-            (code == "help" ? DashboardHelpTab : DashboardToolsTab).SetResourceReference(Button.BackgroundProperty, "SignalSoftBrush");
-
+            Navigation(code);
             TopCodeLbl.Text = code;
 
             if (code == "02") RefreshResearchFeedUi(true);
@@ -438,15 +293,15 @@ namespace ACTU
             if (code == "04") LoadDatasetGrid();
             if (code == "07") RefreshKnowledgeUi();
             if (code == "09") RefreshHardwareAsync();
-            if (code == "10") RefreshUsbDrives();
+            if (code == "10") RefreshHardwareAsync();
             if (code == "models") RefreshDashboardModels();
         }
 
         private void RegisterPaletteCommands()
         {
             foreach (DashboardTool tool in DashboardTools)
-                PaletteCommands.Add(new KeyValuePair<string, Action>(tool.Title + " - " + tool.Description, delegate { OpenDashboardTool(tool); }));
-            PaletteCommands.Add(new KeyValuePair<string, Action>("Home", delegate { SwitchModule("home", "Home"); }));
+                if(UserSettings.Advanced || !IsExperimental(tool)) PaletteCommands.Add(new KeyValuePair<string, Action>(tool.Title + " - " + tool.Description, delegate { OpenDashboardTool(tool); }));
+            PaletteCommands.Add(new KeyValuePair<string, Action>("Training setup", delegate { SwitchModule("01", "Training"); }));
             PaletteCommands.Add(new KeyValuePair<string, Action>("Browse models", delegate { SwitchModule("06", "Browse models"); }));
             PaletteCommands.Add(new KeyValuePair<string, Action>("Settings", delegate { SwitchModule("11", "Settings & updates"); }));
             PaletteCommands.Add(new KeyValuePair<string, Action>("Action: Open Local knowledge\\ Folder", delegate() { Process.Start("explorer.exe", ToolsAndMemory.KnowledgeDir); }));
@@ -493,26 +348,27 @@ namespace ACTU
         // =============================================================
         // LIVE POLLING LOOP (TRAINING LOSS/ETA + RESEARCH STREAM)
         // =============================================================
+        private int lastPlotStep=-1; private double lastPlotLoss=-1;
         private void OnUiPollTick(object sender, EventArgs e)
         {
             // 1. Live Training State
-            Dictionary<string, object> ts = ForgeEngine.GetLiveTrainState();
+            if(ForgeEngine.TrainRunning || WasTraining) { Dictionary<string, object> ts = ForgeEngine.GetLiveTrainState();
             bool trRun = (bool)ts["running"];
             if (trRun || WasTraining)
             {
                 WasTraining = trRun;
                 string phase = ts["phase"].ToString();
                 int pct = (int)ts["percent"];
-                trPhaseLbl.Text = phase;
+                trPhaseLbl.Text = phase.Replace("_"," ");phaseLine.Text=trRun?"Training   "+pct+"%":"";
                 trStepLbl.Text = ts["step"] + " / " + ts["total_steps"];
                 double loss = Convert.ToDouble(ts["loss"]);
                 trLossLbl.Text = loss > 0 ? loss.ToString("F4", CultureInfo.InvariantCulture) : "--";
-                trEtaLbl.Text = trRun ? ("~" + ts["eta_fmt"]) : (phase == "DONE" ? "DONE" : "--");
+                trEtaLbl.Text = trRun ? ((int)ts["eta_sec"]>0 ? "~" + ts["eta_fmt"] : "Estimating…") : (phase == "DONE" ? "DONE" : "--");
                 trElapsedLbl.Text = "ELAPSED: " + ts["elapsed_fmt"];
                 WpfTheme.SetMeterPercent(trBarOuter, trBarFill, pct);
-                DrawWpfLossCurve(ts["loss_history"] as List<double>);
+                if (lastPlotStep!=(int)ts["step"] || lastPlotLoss!=loss){lastPlotStep=(int)ts["step"];lastPlotLoss=loss;DrawWpfLossCurve(ts["loss_history"] as List<double>);}
                 string logTxt = ts["log"].ToString();
-                if (tConsole.Text.Length != logTxt.Length)
+                if (tConsole.Text != logTxt)
                 {
                     tConsole.Text = logTxt;
                     tConsole.ScrollToEnd();
@@ -524,7 +380,7 @@ namespace ACTU
                 if (!trRun) RefreshAllDropdowns();
             }
 
-            RefreshApiServerUi();
+            } RefreshApiServerUi();
             // 2. Live Autonomous Research Feed (always refreshes on running -> stopped transition!)
             bool resRun = ResearchEngine.IsRunning;
             if (!CorpusRefreshRunning && DateTime.UtcNow >= NextCorpusRefreshUtc)
@@ -562,12 +418,12 @@ namespace ACTU
             // LEFT PANE
             Border leftBd = new Border { BorderThickness = new Thickness(0, 0, 1, 0) };
             leftBd.SetResourceReference(Border.BorderBrushProperty, "LineBrush");
-            ScrollViewer leftScroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Padding = new Thickness(18, 14, 18, 18) };
+            ScrollViewer leftScroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Padding = new Thickness(12, 16, 28, 18) };
             StackPanel left = new StackPanel();
 
             StackPanel preBar = new StackPanel { Orientation = Orientation.Horizontal };
             tPresetCombo = MakeCombo(new string[] {
-                "Training presets...", "General-purpose", "Unfiltered Coder", "PC Hardware / BIOS Tuner", "Deep Math & Logic Reasoner",
+                "Apply a preset…", "General-purpose", "Programming", "PC Hardware / BIOS Tuner", "Deep Math & Logic Reasoner",
                 "Cybersecurity & Net Analyst", "Game Dev & Shaders", "Dark Fiction & Worldbuilder",
                 "Research Scientist", "Executive Strategist", "Ultra-Fast CLI Utility"
             }, 0);
@@ -581,51 +437,47 @@ namespace ACTU
             Button bSaveBp = WpfTheme.Btn("Save setup", null); bSaveBp.Padding = new Thickness(7, 3, 7, 3); bSaveBp.FontSize = 11; bSaveBp.Margin = new Thickness(4, 0, 0, 0);
             bSaveBp.Click += new RoutedEventHandler(delegate(object s, RoutedEventArgs e) { SaveBlueprintFile(); });
             preBar.Children.Add(tPresetCombo); preBar.Children.Add(bLoadBp); preBar.Children.Add(bSaveBp);
-            left.Children.Add(WpfTheme.SectionHeader("Set up your model", preBar));
-            left.Children.Add(DashboardText("Choose a training method and what you want the model to learn.",
-                14, "MutedBrush", false, new Thickness(0, 0, 0, 14)));
-
             tName = new TextBox { Text = "My Local Model" };
             tMode = new ComboBox();
-            tMode.Items.Add("Fine-tune an existing model (QLoRA)");
-            tMode.Items.Add("Fine-tune a smaller model (SmolLM2)");
-            tMode.Items.Add("Train from scratch (GGUF)");
-            tMode.Items.Add("Train from scratch (ACTU Native)");
-            tMode.SelectedIndex = UserSettings.DefaultNativeTraining ? 3 : 0;
+            tMode.Items.Add("Fine-tune with LoRA");
+            tMode.Items.Add("Small model (SmolLM2)");
+            tMode.Items.Add("Train from scratch · GGUF (Beta)");
+            tMode.Items.Add("LMT checkpoint · Beta");
+            tMode.SelectedIndex = UserSettings.Advanced && UserSettings.DefaultNativeTraining ? 3 : 0;
             tMode.SelectionChanged += new SelectionChangedEventHandler(delegate(object s, SelectionChangedEventArgs e) { UpdateTrainingEstimate(); });
             left.Children.Add(WpfTheme.TwoCol(WpfTheme.Field("Model name", tName), WpfTheme.Field("Training method", tMode), 10));
 
             tTeacher = new ComboBox();
             for (int i = 0; i < LlamaEngine.Catalog.Length; i++)
-                tTeacher.Items.Add(LlamaEngine.Catalog[i].TierName + " -- " + LlamaEngine.Catalog[i].DisplayName);
-            tTeacher.SelectedIndex = UserSettings.DefaultNativeTraining ? LlamaEngine.Catalog.Length - 1 : 2;
+                tTeacher.Items.Add(LlamaEngine.Catalog[i].DisplayName.Split('(')[0].Trim());
+            tTeacher.SelectedIndex = tMode.SelectedIndex == 3 ? LlamaEngine.Catalog.Length - 1 : 2;
             tTeacher.SelectionChanged += new SelectionChangedEventHandler(delegate(object s, SelectionChangedEventArgs e) { UpdateTrainingEstimate(); });
 
             tStudent = new ComboBox();
             for (int i = 0; i < LlamaEngine.StudentBases.Length; i++)
-                tStudent.Items.Add(LlamaEngine.StudentBases[i].TierLabel + " (" + LlamaEngine.StudentBases[i].SizeGb + " GB)");
-            tStudent.SelectedIndex = 2;
-            tStudent.IsEnabled = tMode.SelectedIndex < 2;
-            tMode.SelectionChanged += delegate { tStudent.IsEnabled = tMode.SelectedIndex < 2; };
+                tStudent.Items.Add(LlamaEngine.StudentBases[i].HfRepoId + " (" + LlamaEngine.StudentBases[i].SizeGb + " GB)");
+            tStudent.SelectedIndex = 0;
+            tStudent.IsEnabled = tMode.SelectedIndex == 0;
+            tMode.SelectionChanged += delegate { tStudent.IsEnabled = tMode.SelectedIndex == 0; };
             tStudent.SelectionChanged += new SelectionChangedEventHandler(delegate(object s, SelectionChangedEventArgs e) { UpdateTrainingEstimate(); });
-            left.Children.Add(WpfTheme.TwoCol(WpfTheme.Field("Teacher model", tTeacher), WpfTheme.Field("Starting model", tStudent), 10));
+            left.Children.Add(WpfTheme.TwoCol(WpfTheme.Field("Teacher", tTeacher), WpfTheme.Field("Starting model", tStudent), 10));
 
             tPurpose = new TextBox { Text = "General-purpose assistant for coding, learning, and everyday questions" };
-            left.Children.Add(WpfTheme.Field("What should the model do?", tPurpose));
+            left.Children.Add(WpfTheme.Field("Purpose", tPurpose));
 
             left.Children.Add(WpfTheme.SectionHeader("Training budget", null));
             TextBlock dummy;
             Grid gSamp = WpfTheme.SliderRow("Teacher questions", 10, 1000, 40, 5, " pairs", out tSamples, out dummy, UpdateTrainingEstimate);
             Grid gEp   = WpfTheme.SliderRow("Epochs", 1, 10, 3, 1, " ep", out tEpochs, out dummy, UpdateTrainingEstimate);
-            Grid gSt   = WpfTheme.SliderRow("Max Backprop Steps", 20, 20000, 60, 10, " steps", out tSteps, out dummy, UpdateTrainingEstimate);
+            Grid gSt   = WpfTheme.SliderRow("Step limit", 20, 20000, 60, 10, " steps", out tSteps, out dummy, UpdateTrainingEstimate);
             left.Children.Add(WpfTheme.ThreeCol(gSamp, gEp, gSt, 10));
 
             WrapPanel permWrap = new WrapPanel { Margin = new Thickness(0, 4, 0, 10) };
-            tIncRes = new CheckBox { Content = "Include All Verified Live Research Knowledge", IsChecked = true, Margin = new Thickness(0, 0, 14, 6) };
+            tIncRes = new CheckBox { Content = "Verified examples", IsChecked = true, Margin = new Thickness(0, 0, 14, 6) };
             tCWeb   = new CheckBox { Content = "Internet Access", IsChecked = true, Margin = new Thickness(0, 0, 14, 6) };
             tCDisk  = new CheckBox { Content = "Local Storage", IsChecked = true, Margin = new Thickness(0, 0, 14, 6) };
             tCMem   = new CheckBox { Content = "Long-Term Memory", IsChecked = true, Margin = new Thickness(0, 0, 14, 6) };
-            tReuseCurriculum = new CheckBox { Content = "Reuse saved training examples for this model name", Margin = new Thickness(0, 0, 14, 6) };
+            tReuseCurriculum = new CheckBox { Content = "Reuse saved examples", Margin = new Thickness(0, 0, 14, 6) };
             permWrap.Children.Add(tReuseCurriculum);
             permWrap.Children.Add(tIncRes); permWrap.Children.Add(tCWeb); permWrap.Children.Add(tCDisk); permWrap.Children.Add(tCMem);
             left.Children.Add(permWrap);
@@ -678,7 +530,7 @@ namespace ACTU
             advBody.Children.Add(WpfTheme.ThreeCol(WpfTheme.Field("LoRA Target Modules", tLoraMods), WpfTheme.Field("Reply token limit (-1 for automatic)", tMaxTok), WpfTheme.Field("Random seed (-1 for random)", tSeed), 8));
             advBody.Children.Add(WpfTheme.Field("Custom Stop Sequences (comma-separated)", tStops));
             advExp.Content = advBody;
-            left.Children.Add(advExp);
+            left.Children.Add(advExp); advancedViews.Add(advExp);
 
             Expander trainSettings = new Expander { Header = "Training data and custom architecture settings" };
             StackPanel custom = new StackPanel { Margin = new Thickness(0, 6, 0, 8) };
@@ -686,7 +538,7 @@ namespace ACTU
             tUseTeacher = new CheckBox { Content = "Use a teacher to write examples (custom AI)", IsChecked = true };
             tCurriculumLimit = MakeCombo(new[] { "2000", "5000", "10000", "20000", "35000" }, 2);
             tTrainSequence = MakeCombo(new[] { "256", "512", "768", "1024", "1536", "2048" }, 1);
-            tImportOllama = new CheckBox { Content = "Add trained model to local Ollama Chat", IsChecked = true };
+            tImportOllama = new CheckBox { Content = "Add trained model to local Ollama Chat", IsChecked = false };
             custom.Children.Add(tImportOllama);
             custom.Children.Add(tUsePublic);
             Button teacherOnly = WpfTheme.Btn("Use teacher examples only", null);
@@ -703,12 +555,12 @@ namespace ACTU
             custom.Children.Add(WpfTheme.Field("Downloaded collection to train on", tPublicPack));
             tKnowledgeSize = new TextBox { Text = "256", MaxLength = 8 };
             custom.Children.Add(WpfTheme.Field("Read limit for each extra corpus (MiB)", tKnowledgeSize));
-            Button selectNativeTeacher = WpfTheme.Btn("Choose ACTU Native teacher", null);
+            Button selectNativeTeacher = WpfTheme.Btn("Choose LMT teacher", null);
             Button useGgufTeacher = WpfTheme.Btn("Use GGUF teacher", null);
             tNativeTeacherPath = new TextBox { IsReadOnly = true };
             selectNativeTeacher.Click += delegate
             {
-                string file = PickFile("ACTU Native model (*.actumodel)|*.actumodel");
+                string file = PickFile("LMT or legacy checkpoint|*.lmt;*.actumodel;*.act2");
                 if (!string.IsNullOrEmpty(file)) tNativeTeacherPath.Text = file;
             };
             useGgufTeacher.Click += delegate { tNativeTeacherPath.Clear(); };
@@ -716,7 +568,7 @@ namespace ACTU
             teacherButtons.Children.Add(selectNativeTeacher);
             teacherButtons.Children.Add(useGgufTeacher);
             custom.Children.Add(teacherButtons);
-            custom.Children.Add(WpfTheme.Field("ACTU teacher file (optional)", tNativeTeacherPath));
+            custom.Children.Add(WpfTheme.Field("LMT teacher file (requires CUDA)", tNativeTeacherPath));
             custom.Children.Add(tUseTeacher);
             custom.Children.Add(WpfTheme.TwoCol(WpfTheme.Field("Maximum curriculum pairs", tCurriculumLimit),
                 WpfTheme.Field("QLoRA training sequence length", tTrainSequence), 8));
@@ -733,8 +585,8 @@ namespace ACTU
                 WpfTheme.Field("Custom batch size", tScratchBatch), WpfTheme.Field("English warmup steps", tScratchEnglish), 8));
             custom.Children.Add(WpfTheme.Field("Custom learning rate", tScratchLr));
             tTeacherSlots = MakeCombo(new[] { "1", "2", "4", "6", "8", "10", "12" }, 3);
-            tNativeQuestionBudget = new TextBox { Text = "1000", MaxLength = 14 };
-            custom.Children.Add(WpfTheme.Field("ACTU Native question budget (up to 2 billion)", tNativeQuestionBudget));
+            tNativeQuestionBudget = new TextBox { Text = "320", MaxLength = 14 };
+            custom.Children.Add(WpfTheme.Field("Teacher questions for LMT training", tNativeQuestionBudget));
             tNativeQuestionBudget.TextChanged += delegate { UpdateTrainingEstimate(); };
             tTeacherSlots.SelectionChanged += delegate { UpdateTrainingEstimate(); };
             Button finishQuestions = WpfTheme.Btn("Train on answers collected", null);
@@ -743,7 +595,7 @@ namespace ACTU
                 if (ForgeEngine.FinishTeacherQuestions()) tConsole.AppendText("Finishing the current teacher batch before training.\r\n");
             };
             custom.Children.Add(finishQuestions);
-            custom.Children.Add(WpfTheme.Field("Concurrent ACTU Native teacher questions", tTeacherSlots));
+            custom.Children.Add(WpfTheme.Field("Concurrent LMT teacher questions", tTeacherSlots));
             TextBox questionLog = new TextBox { IsReadOnly = true, TextWrapping = TextWrapping.Wrap };
             Action showQuestionLog = delegate
             {
@@ -766,16 +618,28 @@ namespace ACTU
                 useGgufTeacher.IsEnabled = native;
                 tNativeTeacherPath.IsEnabled = native;
             };
-            tMode.SelectionChanged += delegate { syncFormats(); };
-            syncFormats();
-            trainSettings.Content = custom;
+            double tuningLimit=tSteps.Value,scratchLimit=1200;
+            bool wasScratch=tMode.SelectedIndex>=2;
+            tMode.SelectionChanged += delegate {
+                syncFormats();
+                bool scratch=tMode.SelectedIndex>=2;
+                if(scratch!=wasScratch){
+                    if(wasScratch)scratchLimit=tSteps.Value;else tuningLimit=tSteps.Value;
+                    tSteps.Minimum=scratch?1200:20;
+                    tSteps.Value=scratch?scratchLimit:tuningLimit;
+                    wasScratch=scratch;
+                }
+                tEpochs.IsEnabled=!scratch;
+            }; tSteps.Minimum=tMode.SelectedIndex>=2?1200:20;
+            syncFormats(); tEpochs.IsEnabled=tMode.SelectedIndex<2;
+            trainSettings.Content = custom; advancedViews.Add(trainSettings);
             left.Children.Add(trainSettings);
 
             leftScroll.Content = left;
             leftBd.Child = leftScroll;
 
             // RIGHT PANE: Good/Bad Traits, Extra Data, Live Estimate, DirectX Loss Chart & Log
-            ScrollViewer rightScroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Padding = new Thickness(18, 14, 18, 18) };
+            ScrollViewer rightScroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Padding = new Thickness(12, 16, 28, 18) };
             StackPanel right = new StackPanel();
             var trainingExtras = new StackPanel { Margin = new Thickness(0, 8, 0, 0) };
 
@@ -831,7 +695,7 @@ namespace ACTU
             tStartBtn = WpfTheme.Btn("Start training", "PrimaryBtn");
             tStartBtn.Padding = new Thickness(12, 10, 12, 10);
             tStartBtn.Click += new RoutedEventHandler(delegate(object s, RoutedEventArgs e) { StartRealTraining(); });
-            tStopBtn = WpfTheme.Btn("STOP", "BanBtn"); tStopBtn.Padding = new Thickness(12, 10, 12, 10); tStopBtn.IsEnabled = false;
+            tStopBtn = WpfTheme.Btn("Stop", "BanBtn"); tStopBtn.Padding = new Thickness(12, 10, 12, 10); tStopBtn.IsEnabled = false;
             tStopBtn.Click += new RoutedEventHandler(delegate(object s, RoutedEventArgs e) { ForgeEngine.StopTraining(); });
             Button goResBtn = WpfTheme.Btn("Open Knowledge Scraper", "OkBtn"); goResBtn.Padding = new Thickness(10, 10, 10, 10);
             goResBtn.Click += new RoutedEventHandler(delegate(object s, RoutedEventArgs e) { SwitchModule("02", "14-Source Omniscient English Knowledge Harvester (knowledge\\)"); });
@@ -886,11 +750,7 @@ namespace ACTU
 
             rightScroll.Content = right;
             leftBd.BorderThickness = new Thickness(0);
-            Button reviewTraining = DashboardButton("Review training and start", delegate { ShowWorkspaceView("01", 1); }, true);
-            reviewTraining.HorizontalAlignment = HorizontalAlignment.Left;
-            reviewTraining.Margin = new Thickness(0, 18, 0, 0);
-            left.Children.Add(reviewTraining);
-            RegisterTabbedWorkspace("01", new[] { "Model setup", "Training run" }, leftBd, rightScroll);
+            AddPlan(leftBd,rightScroll,left,preBar);
         }
 
         private Border MakeLiveTile(string k, string initVal, out TextBlock valRef, int col, bool highlight)
@@ -941,7 +801,7 @@ namespace ACTU
                 tUseTeacher.IsChecked = true;
                 tNativeQuestionBudget.Text = "2000";
             }
-            else if (lo.Contains("coder")) { tName.Text = "ForgeCoder"; tStudent.SelectedIndex = 4; tPurpose.Text = "Direct full-stack C++, C#, Python, and PowerShell engineering with zero placeholders"; tFmt.SelectedIndex = 1; tTemp.Text = "0.25"; sCode.Value = 10; sJargon.Value = 9; }
+            else if (lo.Contains("programming")) { tName.Text = "ForgeCoder"; tStudent.SelectedIndex = 4; tPurpose.Text = "Direct full-stack C++, C#, Python, and PowerShell engineering with zero placeholders"; tFmt.SelectedIndex = 1; tTemp.Text = "0.25"; sCode.Value = 10; sJargon.Value = 9; }
             else if (lo.Contains("hardware")) { tName.Text = "RigArchitect"; tStudent.SelectedIndex = 3; tPurpose.Text = "PC hardware optimization, RTX/Ryzen overclocking, BIOS, and Windows 11 tuning"; tFmt.SelectedIndex = 2; tTemp.Text = "0.45"; sJargon.Value = 8; }
             else if (lo.Contains("reasoner")) { tName.Text = "DeepAudit"; tStudent.SelectedIndex = 5; tPurpose.Text = "Hard math proofs, formal logic verification, architecture critique"; tReason.SelectedIndex = 2; tThinkTags.IsChecked = true; sMath.Value = 10; sSkep.Value = 10; }
             else if (lo.Contains("cyber")) { tName.Text = "NetSentinel"; tStudent.SelectedIndex = 3; tPurpose.Text = "Networking, offensive/defensive security auditing, packet analysis, and hardening"; tAlign.SelectedIndex = 0; sSkep.Value = 9; }
@@ -956,7 +816,7 @@ namespace ACTU
         private void SaveBlueprintFile()
         {
             ChildAiSpec sp = CollectTrainerSpec();
-            Microsoft.Win32.SaveFileDialog sfd = new Microsoft.Win32.SaveFileDialog { FileName = ToolsAndMemory.Sanitize(sp.Name) + ".actu.json", Filter = "ACTU Blueprint (*.actu.json)|*.actu.json" };
+            Microsoft.Win32.SaveFileDialog sfd = new Microsoft.Win32.SaveFileDialog { FileName = ToolsAndMemory.Sanitize(sp.Name) + ".lmt.json", Filter = "Training setup (*.lmt.json)|*.lmt.json" };
             if (sfd.ShowDialog() == true)
             {
                 JavaScriptSerializer ser = new JavaScriptSerializer();
@@ -967,13 +827,14 @@ namespace ACTU
 
         private void LoadBlueprintFile()
         {
-            string fp = PickFile("ACTU Blueprint (*.actu.json)|*.actu.json|JSON (*.json)|*.json");
+            string fp = PickFile("Training setup|*.lmt.json;*.actu.json|JSON (*.json)|*.json");
             if (string.IsNullOrEmpty(fp) || !File.Exists(fp)) return;
             try
             {
                 JavaScriptSerializer ser = new JavaScriptSerializer();
                 ChildAiSpec sp = ser.Deserialize<ChildAiSpec>(File.ReadAllText(fp, Encoding.UTF8));
                 if (sp == null) return;
+                if(!UserSettings.Advanced && sp.TrainingMode=="scratch"){MessageBox.Show("Choose Advanced for this blueprint.");return;}
                 tName.Text = sp.Name; tPurpose.Text = sp.Purpose; tTopics.Text = sp.WebTopics; tLocalPath.Text = sp.LocalKnowledgePath; tRules.Text = sp.CustomRules;
                 tSamples.Value = Math.Max(10, Math.Min(1000, sp.DatasetSamples));
                 tEpochs.Value = Math.Max(1, Math.Min(10, sp.TrainingEpochs));
@@ -985,6 +846,17 @@ namespace ACTU
                 sRefusal.Value = Math.Max(1, Math.Min(10, sp.RefusalStrictness));
                 tThinkTags.IsChecked = sp.EnableThinkingTags;
                 tMode.SelectedIndex = sp.ActuNativeOnly ? 3 : sp.TrainingMode == "scratch" ? 2 : sp.TrainingMode == "micro_english" ? 1 : 0;
+                tSteps.Value=Math.Max(tSteps.Minimum,Math.Min(tSteps.Maximum,sp.MaxSteps));
+                int originalBase=Array.FindIndex(LlamaEngine.StudentBases,x=>x.HfRepoId==sp.StudentHfRepoId);
+                if(originalBase>=0)tStudent.SelectedIndex=originalBase;
+                else if(tMode.SelectedIndex==0){
+                    if(!UserSettings.Advanced || !Regex.IsMatch(sp.StudentHfRepoId??"", @"^[a-zA-Z0-9_-][\w.-]*/[a-zA-Z0-9_-][\w.-]*$") || !File.Exists(sp.BaseGgufFile)){
+                        MessageBox.Show("This custom base needs Advanced mode and its matching GGUF. Select the base in Browse before training.");tStudent.SelectedIndex=-1;return;
+                    }
+                    hubId=sp.StudentHfRepoId;hubGguf=sp.BaseGgufFile;
+                    if(tStudent.Items.Count>LlamaEngine.StudentBases.Length)tStudent.Items.RemoveAt(LlamaEngine.StudentBases.Length);
+                    tStudent.Items.Add(hubId+" · Beta");tStudent.SelectedIndex=LlamaEngine.StudentBases.Length;
+                }
                 tUseTeacher.IsChecked = sp.UseTeacherExamples;
                 tUsePublic.IsChecked = sp.UsePublicCurriculum;
                 tPublicPack.SelectedIndex = Math.Max(0, Array.IndexOf(TrainerPackKeys, sp.PublicKnowledgePack ?? ""));
@@ -1023,8 +895,11 @@ namespace ACTU
             sp.TeacherGgufFile = tc.FileName; sp.TeacherGgufUrl = tc.DirectUrl;
             int stuIdx = sp.TrainingMode == "micro_english" ? 0 : Math.Max(0, tStudent.SelectedIndex);
             StudentBaseSpec sb = LlamaEngine.StudentBases[stuIdx];
-            sp.TierLabel = sp.ActuNativeOnly ? "ACTU Native" : sp.TrainingMode == "scratch" ? "Custom random-weight" : sb.TierLabel;
+            sp.TierLabel = sp.ActuNativeOnly ? "LMT" : sp.TrainingMode == "scratch" ? "Custom random-weight" : sb.TierLabel;
             sp.StudentHfRepoId = sb.HfRepoId; sp.BaseGgufFile = sb.MatchingGgufFile; sp.BaseGgufUrl = sb.MatchingGgufUrl;
+            if(UserSettings.Advanced && tMode.SelectedIndex==0 && stuIdx==LlamaEngine.StudentBases.Length){
+                sp.TierLabel=sp.StudentHfRepoId=hubId;sp.BaseGgufFile=hubGguf;sp.BaseGgufUrl="";
+            }
             sp.Purpose = tPurpose.Text.Trim();
             sp.DatasetSamples = (int)Math.Round(tSamples.Value);
             sp.TrainingEpochs = (int)Math.Round(tEpochs.Value);
@@ -1093,12 +968,14 @@ namespace ACTU
         {
             if (tEstLbl == null || tStudent == null || tStops == null || tIncRes == null || tReuseCurriculum == null || tCWeb == null || tBadCustom == null) return;
             TrainingEstimate est = ForgeEngine.EstimateTrainingBreakdown(CollectTrainerSpec(), HW);
-            tEstLbl.Text = est.SummaryText + "  |  Saved training pairs: " + (ResearchEngine.SavedPairs < 0 ? "Counting..." : ResearchEngine.SavedPairs.ToString("N0"));
+            RefreshPlan(est); tEstLbl.Text = est.SummaryText + "  |  Saved training pairs: " + (ResearchEngine.SavedPairs < 0 ? "Counting..." : ResearchEngine.SavedPairs.ToString("N0"));
         }
 
         private void StartRealTraining()
         {
-            if (ForgeEngine.TrainRunning) return;
+            if (ForgeEngine.TrainRunning || ExportingOllama) return;
+            if(tMode.SelectedIndex==0 && tStudent.SelectedIndex<0){MessageBox.Show("Select a starting model.");return;}
+            if(tMode.SelectedIndex==3 && HW.GpuVendor!="NVIDIA" && !string.IsNullOrWhiteSpace(tNativeTeacherPath.Text)){MessageBox.Show("A native teacher requires CUDA. Choose a GGUF teacher or saved examples.");return;}
             if (ResearchEngine.CurrentPhase == "AI_VERIFYING" || ResearchEngine.CurrentPhase == "PUBLIC_DATASET")
             {
                 MessageBox.Show("Wait for the knowledge operation to finish before starting training.");
@@ -1110,6 +987,8 @@ namespace ACTU
                 MessageBox.Show("Enter a teacher question budget between 10 and 2,000,000,000.");
                 return;
             }
+            if(!UserSettings.Advanced && tMode.SelectedIndex>1){ MessageBox.Show("Select Advanced in Settings for scratch training.");return;}
+            if(!sp.ActuNativeOnly && !ConfirmUse())return;
             tStartBtn.IsEnabled = false;
             WasTraining = true;
             Interlocked.Increment(ref NativeWarmGeneration);
@@ -1137,40 +1016,44 @@ namespace ACTU
 
             rFolderLbl = new TextBlock { Text = "Folder: " + ToolsAndMemory.KnowledgeDir, FontFamily = WpfTheme.FontMono, FontSize = 10, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 8) };
             rFolderLbl.SetResourceReference(TextBlock.ForegroundProperty, "MutedBrush");
-            left.Children.Add(rFolderLbl);
+            rFolderLbl.Visibility=Visibility.Collapsed;left.Children.Add(rFolderLbl);
 
             rCrawlerStrategy = MakeCombo(new[]
             {
-                "Classic crawler (pre-5.8.5)",
+                "Web pages",
                 "Focused Web Search (full-page passages)",
                 "Public training datasets (no login)"
             }, 0);
             left.Children.Add(WpfTheme.Field("Scraper strategy", rCrawlerStrategy));
 
             int firstWebSetting = left.Children.Count;
-            rDomain = new TextBox { Text = "Everything in the World (Science, Coding, History, Hardware, Math, Language)" };
+            rDomain = new TextBox { Text = "Computer science" };
             left.Children.Add(WpfTheme.Field("Research topics (comma-separated)", rDomain));
 
             rSeedUrls = new TextBox { Text = "" };
             left.Children.Add(WpfTheme.Field("Starting website URLs (optional, comma-separated)", rSeedUrls));
 
             rFollowOutboundChk = new CheckBox { Content = "Follow links to other websites", IsChecked = true, Margin = new Thickness(0, 0, 0, 5) };
-            rCommonCrawlChk = new CheckBox { Content = "Common Crawl web text", IsChecked = true, Margin = new Thickness(0, 0, 0, 5) };
-            rBulkStreamsChk = new CheckBox { Content = "Public dataset bulk download", IsChecked = true, Margin = new Thickness(0, 0, 0, 5) };
-            rWorldModeChk = new CheckBox { Content = "Cover a broad range of topics", IsChecked = true, Margin = new Thickness(0, 0, 0, 5) };
+            rCommonCrawlChk = new CheckBox { Content = "Common Crawl web text", IsChecked = false, Margin = new Thickness(0, 0, 0, 5) };
+            rBulkStreamsChk = new CheckBox { Content = "Public dataset bulk download", IsChecked = false, Margin = new Thickness(0, 0, 0, 5) };
+            rWorldModeChk = new CheckBox { Content = "Cover a broad range of topics", IsChecked = false, Margin = new Thickness(0, 0, 0, 5) };
             rEnglishOnlyChk = new CheckBox { Content = "Keep English text only", IsChecked = true, Margin = new Thickness(0, 0, 0, 5) };
             rUnlimitedChk = new CheckBox { Content = "Use the time and storage limits", IsChecked = true, Margin = new Thickness(0, 0, 0, 6) };
-            rAutoAcceptChk = new CheckBox { Content = "Auto-Accept Valid Knowledge Into knowledge\\ & Dataset", IsChecked = true, Margin = new Thickness(0, 0, 0, 8) };
+            rAutoAcceptChk = new CheckBox { Content = "Add accepted examples to the dataset", IsChecked = true, Margin = new Thickness(0, 0, 0, 8) };
             rAutoAcceptChk.Checked += new RoutedEventHandler(delegate(object s, RoutedEventArgs e) { ResearchEngine.AutoAcceptKnowledge = true; });
             rAutoAcceptChk.Unchecked += new RoutedEventHandler(delegate(object s, RoutedEventArgs e) { ResearchEngine.AutoAcceptKnowledge = false; });
-            left.Children.Add(rFollowOutboundChk); left.Children.Add(rCommonCrawlChk); left.Children.Add(rBulkStreamsChk); left.Children.Add(rWorldModeChk); left.Children.Add(rEnglishOnlyChk); left.Children.Add(rUnlimitedChk); left.Children.Add(rAutoAcceptChk);
+            var scope=new WrapPanel();
+            foreach(var option in new[]{rFollowOutboundChk,rCommonCrawlChk,rBulkStreamsChk,rWorldModeChk,rEnglishOnlyChk,rUnlimitedChk,rAutoAcceptChk}){
+                option.Margin=new Thickness(0,6,20,8);scope.Children.Add(option);
+            }
+            left.Children.Add(new Expander{Header="Collection rules",Content=scope});
 
-            CheckBox continuous = new CheckBox { Content = "Run until stopped (respect storage cap)", IsChecked = true };
-            CheckBox scheduledVerify = new CheckBox { Content = "Run selected verifier every 5 hours", IsChecked = true };
+            CheckBox continuous = new CheckBox { Content = "Run until stopped (respect storage cap)", IsChecked = false };
+            CheckBox scheduledVerify = new CheckBox { Content = "Run selected verifier every 5 hours", IsChecked = false };
             CheckBox seedDataset = new CheckBox { Content = "Seed an empty corpus with starter examples", IsChecked = true };
-            left.Children.Add(continuous);
-            left.Children.Add(scheduledVerify);
-            left.Children.Add(seedDataset);
+            var scheduling=new WrapPanel();scheduling.Children.Add(continuous);
+            continuous.Margin=new Thickness(0,5,18,6);scheduledVerify.Margin=new Thickness(0,5,18,6);scheduling.Children.Add(scheduledVerify);
+            scheduling.Children.Add(seedDataset);left.Children.Add(new Expander{Header="Schedule and starter data",Content=scheduling});
 
             rTeacher = new ComboBox();
             for (int i = 0; i < LlamaEngine.Catalog.Length; i++)
@@ -1268,7 +1151,7 @@ namespace ACTU
                 publicSettings.IsExpanded = rCrawlerStrategy.SelectedIndex == 2;
                 if (rCrawlerStrategy.SelectedIndex == 2)
                 {
-                    publicStatus.Text = "Choose a source and start the import. ACTU saves the training pairs to your knowledge folder automatically.";
+                    publicStatus.Text = "Choose a source and start the import. LMT saves the training pairs to your knowledge folder automatically.";
                 }
             };
 
@@ -1342,7 +1225,7 @@ namespace ACTU
             rClearBtn.Click += delegate
             {
                 if (ResearchEngine.IsRunning) { MessageBox.Show("Stop scraping and wait for it to finish first."); return; }
-                if (MessageBox.Show("Delete the scraper corpus, queue, and index?", "ACTU", MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
+                if (MessageBox.Show("Delete the scraper corpus, queue, and index?", "LMT", MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
                 try { ResearchEngine.ClearAll(); RefreshResearchFeedUi(true); }
                 catch (Exception ex) { MessageBox.Show(ex.Message, "Could not reset scraper"); }
             };
@@ -1382,7 +1265,7 @@ namespace ACTU
             Button expRep = WpfTheme.Btn("Export Verified Report (.MD)", null); expRep.Margin = new Thickness(0, 6, 0, 0);
             expRep.Click += new RoutedEventHandler(delegate(object s, RoutedEventArgs e)
             {
-                Microsoft.Win32.SaveFileDialog sfd = new Microsoft.Win32.SaveFileDialog { FileName = "ACTU_Knowledge_Report.md", Filter = "Markdown (*.md)|*.md" };
+                Microsoft.Win32.SaveFileDialog sfd = new Microsoft.Win32.SaveFileDialog { FileName = "LMT_Knowledge_Report.md", Filter = "Markdown (*.md)|*.md" };
                 if (sfd.ShowDialog() == true) File.WriteAllText(sfd.FileName, ResearchEngine.ExportMarkdownReport(), Encoding.UTF8);
             });
             left.Children.Add(expRep);
@@ -1568,7 +1451,7 @@ namespace ACTU
             string accentKey = it.Status == "VERIFIED" ? "OkBrush" : (it.Status == "DEEP-DIVING" ? "WarnBrush" : (it.Status == "REJECTED" ? "BanBrush" : "InfoBrush"));
             string softKey = it.Status == "VERIFIED" ? "OkSoftBrush" : (it.Status == "DEEP-DIVING" ? "WarnSoftBrush" : (it.Status == "REJECTED" ? "BanSoftBrush" : "InfoSoftBrush"));
 
-            Border card = new Border { BorderThickness = new Thickness(3, 1, 1, 1), Padding = new Thickness(14, 10, 14, 10), Margin = new Thickness(0, 0, 0, 10) };
+            Border card = new Border { BorderThickness = new Thickness(0,0,0,1), Padding = new Thickness(14, 10, 14, 10), Margin = new Thickness(0, 0, 0, 10) };
             card.SetResourceReference(Border.BackgroundProperty, "SurfaceBrush");
             card.SetResourceReference(Border.BorderBrushProperty, accentKey);
             if (it.Status == "REJECTED") card.Opacity = 0.72;
@@ -1739,7 +1622,7 @@ namespace ACTU
             cStreamPanel = new StackPanel { Margin = new Thickness(18, 14, 18, 14) };
             cStreamScroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = cStreamPanel };
             cDock.Children.Add(cStreamScroll);
-            AppendChatCard("Start a conversation", "Choose a model above, then write a message. Quick prompts and file attachments are available next to the composer.", false, "");
+            AppendChatCard("Start a conversation", "Choose a local model or import a checkpoint, then write a message below.", false, "");
 
             // Right Inspector
             Border iBd = new Border { BorderThickness = new Thickness(1, 0, 0, 0) };
@@ -1753,7 +1636,7 @@ namespace ACTU
             cAgentCombo.SelectionChanged += new SelectionChangedEventHandler(delegate(object s, SelectionChangedEventArgs e) { OnChatAgentChanged(); });
 
             UsePersistentNative = UserSettings.KeepNativeModelWarm;
-            ComboBox runtimeChooser = cNativeRuntime = MakeCombo(new[] { "ACTU runtime (keep Native model warm)", "Compatibility runtime" }, UsePersistentNative ? 0 : 1);
+            ComboBox runtimeChooser = cNativeRuntime = MakeCombo(new[] { "LMT runtime (keep model loaded)", "Compatibility runtime" }, UsePersistentNative ? 0 : 1);
             runtimeChooser.SelectionChanged += delegate
             {
                 UsePersistentNative = runtimeChooser.SelectedIndex == 0;
@@ -1767,7 +1650,7 @@ namespace ACTU
                 Process.Start("explorer.exe", QuoteProcessArgument(ForgeEngine.AgentsDir));
             };
             insp.Children.Add(showModels);
-            Button nativeImport = WpfTheme.Btn("Import ACTU Native model", null);
+            Button nativeImport = WpfTheme.Btn("Import LMT model", null);
             nativeImport.Click += delegate { ImportNativeModel(nativeImport); };
             insp.Children.Add(nativeImport);
             Button ollamaImport = WpfTheme.Btn("Add to Ollama Chat", "PrimaryBtn");
@@ -1784,7 +1667,7 @@ namespace ACTU
             delAg.Click += new RoutedEventHandler(delegate(object s, RoutedEventArgs e)
             {
                 ChildAiSpec sp = GetSelectedChatAgent();
-                if (sp != null && MessageBox.Show("Delete '" + sp.Name + "'?", "ACTU", MessageBoxButton.YesNo) == MessageBoxResult.Yes)
+                if (sp != null && MessageBox.Show("Delete '" + sp.Name + "'?", "LMT", MessageBoxButton.YesNo) == MessageBoxResult.Yes)
                 { ForgeEngine.DeleteAgent(sp.Name); RefreshAllDropdowns(); }
             });
             insp.Children.Add(delAg);
@@ -1840,7 +1723,10 @@ namespace ACTU
             cAgentCombo.MinWidth = 200;
             cAgentCombo.MaxWidth = 320;
             System.Windows.Automation.AutomationProperties.SetName(cAgentCombo, "Chat model");
-            RegisterTabbedWorkspace("03", cAgentCombo, new[] { "Conversation", "History", "Model settings" }, cDock, sBd, iBd);
+            var chooser=new StackPanel();
+            chatImport=DashboardButton("Import a model",delegate{ImportNativeModel(chatImport);},true);
+            chooser.Children.Add(chatImport);chooser.Children.Add(cAgentCombo);
+            RegisterTabbedWorkspace("03", chooser, new[] { "Conversation", "History", "Model settings" }, cDock, sBd, iBd);
         }
 
         public void OpenActuFile(string file)
@@ -1851,36 +1737,36 @@ namespace ACTU
                 string path = System.IO.Path.GetFullPath(file);
                 if (!File.Exists(path)) throw new FileNotFoundException("File not found: " + path);
                 string extension = System.IO.Path.GetExtension(path).ToLowerInvariant();
-                if (extension == ".actumodel")
+                if (extension == ".actumodel" || extension == ".lmt" || extension == ".act2")
                 {
                     SwitchModule("03", "Chat, Tools & Code Sandbox Workbench");
                     ImportNativeModel(path, null);
                     return;
                 }
                 if (extension != ".actufile") throw new NotSupportedException("Unsupported file extension: " + extension);
-                if (new FileInfo(path).Length > 65536) throw new FormatException("The ACTU inventory file exceeds 64 KiB.");
+                if (new FileInfo(path).Length > 65536) throw new FormatException("The LMT inventory file exceeds 64 KiB.");
                 var inventory = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(File.ReadAllText(path));
                 object kind, version, total;
                 if (inventory == null || !inventory.TryGetValue("kind", out kind) || !Equals(kind, "knowledge-inventory"))
-                    throw new NotSupportedException("Unrecognized ACTU file kind.");
+                    throw new NotSupportedException("Unrecognized LMT file kind.");
                 if (!inventory.TryGetValue("version", out version) || !Equals(version, 1))
-                    throw new NotSupportedException("Unsupported ACTU inventory version.");
+                    throw new NotSupportedException("Unsupported LMT inventory version.");
                 if (!inventory.TryGetValue("total", out total) || !(total is int || total is long) || Convert.ToInt64(total) < 0)
-                    throw new FormatException("The ACTU inventory does not contain a valid record count.");
+                    throw new FormatException("The LMT inventory does not contain a valid record count.");
                 SwitchModule("02", "Knowledge Scraper");
                 if (!string.Equals(path, ResearchEngine.InventoryPath, StringComparison.OrdinalIgnoreCase))
                     MessageBox.Show("This inventory snapshot contains " + Convert.ToInt64(total).ToString("N0") +
-                        " records. The dashboard shows the knowledge stored on this PC.", "ACTU knowledge inventory");
+                        " records. The dashboard shows the knowledge stored on this PC.", "LMT knowledge inventory");
             }
             catch (Exception ex)
             {
-                MessageBox.Show(ex.GetType().Name + " — " + ex.Message, "Cannot open ACTU file");
+                MessageBox.Show(ex.GetType().Name + " — " + ex.Message, "Cannot open LMT file");
             }
         }
 
         private void ImportNativeModel(Button button)
         {
-            string source = PickFile("ACTU Native model (*.actumodel)|*.actumodel");
+            string source = PickFile("LMT or legacy checkpoint|*.lmt;*.actumodel;*.act2");
             if (!string.IsNullOrEmpty(source)) ImportNativeModel(source, button);
         }
 
@@ -1906,19 +1792,19 @@ namespace ACTU
                     string input = HardwareEngine.RunProcessCapture(python, QuoteProcessArgument(script) +
                         " --describe-native --ckpt " + QuoteProcessArgument(source), 60000).Trim();
                     if (string.IsNullOrWhiteSpace(input))
-                        throw new InvalidDataException("The file could not be read as an ACTU Native checkpoint. Check the model file and the installed trainer.");
+                        throw new InvalidDataException("The file could not be read as an LMT checkpoint. Check the model file and the installed trainer.");
                     var description = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(input);
                     string displayName = Convert.ToString(description["name"]);
                     string uniqueName = displayName + " " + Guid.NewGuid().ToString("N").Substring(0, 6);
                     string folder = System.IO.Path.Combine(ForgeEngine.AgentsDir, ToolsAndMemory.Sanitize(uniqueName));
                     Directory.CreateDirectory(folder);
-                    string model = System.IO.Path.Combine(folder, "model.actumodel");
+                    string model = System.IO.Path.Combine(folder, "model"+System.IO.Path.GetExtension(source));
                     File.Copy(source, model);
                     ForgeEngine.SaveAgent(new ChildAiSpec
                     {
                         Name = uniqueName, Purpose = Convert.ToString(description["purpose"]),
-                        TierLabel = "ACTU Native", TrainingMode = "scratch", ActuNativeOnly = true, ImportToOllama = false,
-                        ScratchCheckpointPath = model, ContextLen = Convert.ToInt32(description["context"]),
+                        TierLabel = "LMT", TrainingMode = "scratch", ActuNativeOnly = true, ImportToOllama = false,
+                        ScratchCheckpointPath = model, ScratchContext = Convert.ToInt32(description["context"]), ContextLen = Convert.ToInt32(description["context"]),
                         FinalTrainingLoss = Convert.ToDouble(description["validation_loss"], CultureInfo.InvariantCulture)
                     });
                     Ui(delegate
@@ -1929,7 +1815,7 @@ namespace ACTU
                         MessageBox.Show("Added " + uniqueName + " to Workbench.");
                     });
                 }
-                catch (Exception ex) { Ui(delegate { MessageBox.Show(ex.GetType().Name + " — " + ex.Message, "Cannot open ACTU Native model"); }); }
+                catch (Exception ex) { Ui(delegate { MessageBox.Show(ex.GetType().Name + " — " + ex.Message, "Cannot open LMT model"); }); }
                 finally { if (button != null) Ui(delegate { button.IsEnabled = true; }); }
             });
         }
@@ -1940,7 +1826,7 @@ namespace ACTU
             if (ExportingOllama || ForgeEngine.TrainRunning) return;
             ChildAiSpec agent = GetSelectedChatAgent();
             if (agent == null) { MessageBox.Show("Select a trained model first."); return; }
-            ExportingOllama = true;
+            if(!ConfirmUse())return; ExportingOllama = true;
             button.IsEnabled = false;
             button.Content = "Adding to Ollama...";
             ThreadPool.QueueUserWorkItem(delegate
@@ -1965,12 +1851,12 @@ namespace ACTU
 
         private void ExportOllamaModel()
         {
-            if (ExportingOllama) return;
+            if (ExportingOllama || ForgeEngine.TrainRunning) return;
             ChildAiSpec agent = GetSelectedChatAgent();
             if (agent == null) { MessageBox.Show("Select a trained model first."); return; }
             string folder = PickFolder();
             if (string.IsNullOrEmpty(folder)) return;
-            ExportingOllama = true;
+            if(!ConfirmUse())return; ExportingOllama = true;
             ThreadPool.QueueUserWorkItem(delegate
             {
                 try
@@ -1978,9 +1864,9 @@ namespace ACTU
                     string name;
                     string package = OllamaExport.CreatePackage(agent, folder, out name);
                     Ui(delegate { MessageBox.Show("Ollama package saved to " + package +
-                        "\r\nOpen Import.txt for the model import commands.", "ACTU Ollama export"); });
+                        "\r\nOpen Import.txt for the model import commands.", "LMT Ollama export"); });
                 }
-                catch (Exception ex) { Ui(delegate { MessageBox.Show(ex.Message, "ACTU Ollama export"); }); }
+                catch (Exception ex) { Ui(delegate { MessageBox.Show(ex.Message, "LMT Ollama export"); }); }
                 finally { Ui(delegate { ExportingOllama = false; }); }
             });
         }
@@ -2015,7 +1901,7 @@ namespace ACTU
                     Ui(delegate
                     {
                         if (generation == NativeWarmGeneration)
-                            cBadgeLbl.ToolTip = "ACTU runtime ready on " + device.ToUpperInvariant();
+                            cBadgeLbl.ToolTip = "LMT runtime ready on " + device.ToUpperInvariant();
                     });
                 }
                 catch (Exception) { }
@@ -2027,7 +1913,7 @@ namespace ACTU
             ChildAiSpec sp = GetSelectedChatAgent();
             if (sp == null) { cBadgeLbl.Text = "Train an AI in 01 Train New AI first"; cMemBox.Text = ""; return; }
             if (!string.IsNullOrEmpty(sp.ScratchCheckpointPath) && File.Exists(sp.ScratchCheckpointPath))
-                cBadgeLbl.Text = (sp.ActuNativeOnly ? "ACTU Native (" : "Random-weight student (") + sp.TrainedSteps + " steps, loss " + sp.FinalTrainingLoss.ToString("F3", CultureInfo.InvariantCulture) + ")";
+                cBadgeLbl.Text = (sp.ActuNativeOnly ? "LMT (" : "Random-weight student (") + sp.TrainedSteps + " steps, loss " + sp.FinalTrainingLoss.ToString("F3", CultureInfo.InvariantCulture) + ")";
             else if (!string.IsNullOrEmpty(sp.LoraAdapterPath) && File.Exists(sp.LoraAdapterPath))
                 cBadgeLbl.Text = "TRAINED GGUF LORA (" + sp.TrainedSteps + " steps, loss " + sp.FinalTrainingLoss.ToString("F3", CultureInfo.InvariantCulture) + ")";
             else
@@ -2039,9 +1925,9 @@ namespace ACTU
 
         private Border AppendChatCard(string who, string text, bool isUser, string rightMeta)
         {
-            Border card = new Border { BorderThickness = new Thickness(3, 1, 1, 1), Padding = new Thickness(14, 10, 14, 10), Margin = new Thickness(0, 0, 0, 10) };
-            card.SetResourceReference(Border.BackgroundProperty, isUser ? "ElevBrush" : "SurfaceBrush");
-            card.SetResourceReference(Border.BorderBrushProperty, isUser ? "SignalBrush" : "LineStrongBrush");
+            Border card = new Border { BorderThickness = new Thickness(0,0,0,1), Padding = new Thickness(14, 10, 14, 10), Margin = new Thickness(0, 0, 0, 10) };
+            card.SetResourceReference(Border.BackgroundProperty, "BgBrush");
+            card.SetResourceReference(Border.BorderBrushProperty, "LineBrush");
 
             StackPanel st = new StackPanel();
             DockPanel metaRow = new DockPanel { Margin = new Thickness(0, 0, 0, 6) };
@@ -2049,8 +1935,8 @@ namespace ACTU
             rm.SetResourceReference(TextBlock.ForegroundProperty, "MutedBrush");
             DockPanel.SetDock(rm, Dock.Right);
             metaRow.Children.Add(rm);
-            TextBlock lm = new TextBlock { Text = who, FontFamily = WpfTheme.FontMono, FontSize = 10.5, FontWeight = FontWeights.Bold };
-            lm.SetResourceReference(TextBlock.ForegroundProperty, isUser ? "SignalBrush" : "OkBrush");
+            TextBlock lm = new TextBlock { Text = who, FontFamily = WpfTheme.FontBody, FontSize = 14, FontWeight = FontWeights.Bold };
+            lm.SetResourceReference(TextBlock.ForegroundProperty, isUser ? "MutedBrush" : "SignalBrush");
             metaRow.Children.Add(lm);
             st.Children.Add(metaRow);
 
@@ -2195,7 +2081,7 @@ namespace ACTU
             string msg = (overrideText ?? cInput.Text).Trim();
             if (string.IsNullOrEmpty(msg)) return;
             ChildAiSpec sp = GetSelectedChatAgent();
-            if (sp == null) { MessageBox.Show("Train a new AI in 01 Train New AI first!", "ACTU"); return; }
+            if (sp == null) { MessageBox.Show("Train a new AI in 01 Train New AI first!", "LMT"); return; }
 
             string attachedPath = PendingFileAttachmentPath; PendingFileAttachmentPath = ""; cAttachLbl.Text = "";
             if (overrideText == null) cInput.Clear();

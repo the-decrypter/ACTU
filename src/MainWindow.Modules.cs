@@ -106,21 +106,22 @@ namespace ACTU
         private TextBox hLogBox;
         private DispatcherTimer HwAutoTimer;
 
-        // 10 Guided GPU Unlock & UEFI USB Preparer
-        private ComboBox uUsbCombo;
-        private RadioButton uRadioUniv, uRadioOrig;
-        private TextBox uLogBox;
-        private List<UsbDriveEntry> DetectedUsbs = new List<UsbDriveEntry>();
-
         // 11 Updates
-        private TextBox upRepoBox, upLogBox;
+        private TextBox upLogBox;
         protected Button upInstallBtn;
-        protected string PendingUpdateUrl = "";
+        private UpdateCheckResult pendingRelease;
+        private bool downloading;
 
         private DataGridTextColumn Col(string header, string binding, double starWeight, bool readOnly)
         {
             DataGridTextColumn c = new DataGridTextColumn();
-            c.Header = header;
+            c.Header = header.Length>1 && header==header.ToUpperInvariant()?header.Substring(0,1)+header.Substring(1).ToLowerInvariant():header;
+            c.MinWidth=Math.Max(84,Math.Min(250,starWeight*110));
+            var style=new Style(typeof(TextBlock));
+            style.Setters.Add(new Setter(TextBlock.MarginProperty,new Thickness(8,3,8,3)));
+            style.Setters.Add(new Setter(TextBlock.TextTrimmingProperty,TextTrimming.CharacterEllipsis));
+            style.Setters.Add(new Setter(TextBlock.VerticalAlignmentProperty,VerticalAlignment.Center));
+            c.ElementStyle=style;
             c.Binding = new Binding(binding);
             c.Width = new DataGridLength(starWeight, DataGridLengthUnitType.Star);
             c.IsReadOnly = readOnly;
@@ -306,7 +307,7 @@ namespace ACTU
                 catch { }
             }
             SaveDatasetGrid();
-            MessageBox.Show("Imported " + added + " training pairs.", "ACTU Dataset Studio");
+            MessageBox.Show("Imported " + added + " training pairs.", "LMT Dataset Studio");
         }
 
         private void ExportDatasetJsonl()
@@ -427,13 +428,13 @@ namespace ACTU
             DockPanel left = new DockPanel();
 
             StackPanel topCat = new StackPanel();
-            Button impB = WpfTheme.Btn("Import Local .GGUF", null); impB.Padding = new Thickness(8, 3, 8, 3); impB.FontSize = 11;
+            Button impB = WpfTheme.Btn("Import GGUF", null); impB.Padding = new Thickness(8, 3, 8, 3); impB.FontSize = 11;
             impB.Click += new RoutedEventHandler(delegate(object s, RoutedEventArgs e)
             {
                 string f = PickFile("GGUF Models (*.gguf)|*.gguf");
                 if (!string.IsNullOrEmpty(f)) { File.Copy(f, Path.Combine(LlamaEngine.GgufDir, Path.GetFileName(f)), true); RefreshAllDropdowns(); }
             });
-            topCat.Children.Add(WpfTheme.SectionHeader("Model catalog", impB));
+            topCat.Children.Add(HubButton()); topCat.Children.Add(WpfTheme.SectionHeader("Model catalog", impB));
 
             vCatGrid = new DataGrid { Height = 210, IsReadOnly = true };
             vCatGrid.Columns.Add(Col("TIER", "Tier", 1.8, true));
@@ -441,11 +442,11 @@ namespace ACTU
             vCatGrid.Columns.Add(Col("SIZE", "Size", 0.8, true));
             List<VaultCatRow> cats = new List<VaultCatRow>();
             for (int i = 0; i < LlamaEngine.Catalog.Length; i++)
-                cats.Add(new VaultCatRow { Tier = LlamaEngine.Catalog[i].TierName, Model = LlamaEngine.Catalog[i].DisplayName, Size = LlamaEngine.Catalog[i].SizeGb + " GB", Url = LlamaEngine.Catalog[i].DirectUrl, FileName = LlamaEngine.Catalog[i].FileName });
+                cats.Add(new VaultCatRow { Tier = LlamaEngine.Catalog[i].TierName.Split('(')[0].Trim(), Model = LlamaEngine.Catalog[i].DisplayName.Split('(')[0].Trim(), Size = LlamaEngine.Catalog[i].SizeGb + " GB", Url = LlamaEngine.Catalog[i].DirectUrl, FileName = LlamaEngine.Catalog[i].FileName });
             vCatGrid.ItemsSource = cats;
             topCat.Children.Add(vCatGrid);
 
-            Button dlBtn = WpfTheme.Btn("Download Selected Free GGUF", "PrimaryBtn"); dlBtn.Margin = new Thickness(0, 8, 0, 14); dlBtn.HorizontalAlignment = HorizontalAlignment.Left;
+            Button dlBtn = WpfTheme.Btn("Download selected model", "PrimaryBtn"); dlBtn.Margin = new Thickness(0, 8, 0, 14); dlBtn.HorizontalAlignment = HorizontalAlignment.Left;
             dlBtn.Click += new RoutedEventHandler(delegate(object s, RoutedEventArgs e)
             {
                 VaultCatRow r = vCatGrid.SelectedItem as VaultCatRow;
@@ -453,11 +454,15 @@ namespace ACTU
             });
             topCat.Children.Add(dlBtn);
             DockPanel dirUrlRow = new DockPanel { Margin = new Thickness(0, 0, 0, 10) };
-            Button dirUrlBtn = WpfTheme.Btn("Download URL", "OkBtn"); dirUrlBtn.Margin = new Thickness(6, 0, 0, 0);
+            Button dirUrlBtn = WpfTheme.Btn("Download file", "OkBtn"); dirUrlBtn.Margin = new Thickness(6, 0, 0, 0);
             dirUrlBtn.Click += new RoutedEventHandler(delegate(object s, RoutedEventArgs e)
             {
                 string u = vDirectUrlBox.Text.Trim();
-                if (u.StartsWith("http")) { string fn = Path.GetFileName(new Uri(u).AbsolutePath); if (!fn.EndsWith(".gguf")) fn = "custom_model.gguf"; StartGgufDownload(u, fn); }
+                Uri link;
+                if(!Uri.TryCreate(u,UriKind.Absolute,out link)||link.Scheme!="https"||!link.AbsolutePath.EndsWith(".gguf",StringComparison.OrdinalIgnoreCase)){
+                    MessageBox.Show("Enter an HTTPS link to a .gguf file.");return;
+                }
+                StartGgufDownload(u,Path.GetFileName(link.AbsolutePath));
             });
             DockPanel.SetDock(dirUrlBtn, Dock.Right);
             vDirectUrlBox = new TextBox();
@@ -467,7 +472,7 @@ namespace ACTU
             DockPanel.SetDock(topCat, Dock.Top);
             left.Children.Add(topCat);
 
-            Button delG = WpfTheme.Btn("Delete Selected Local GGUF", "BanBtn"); delG.Margin = new Thickness(0, 8, 0, 0); delG.HorizontalAlignment = HorizontalAlignment.Left;
+            Button delG = WpfTheme.Btn("Delete selected model", "BanBtn"); delG.Margin = new Thickness(0, 8, 0, 0); delG.HorizontalAlignment = HorizontalAlignment.Left;
             delG.Click += new RoutedEventHandler(delegate(object s, RoutedEventArgs e)
             {
                 VaultLocalRow r = vLocGrid.SelectedItem as VaultLocalRow;
@@ -482,14 +487,15 @@ namespace ACTU
             vLocGrid.Columns.Add(Col("SIZE", "Size", 0.8, true));
             vLocGrid.Columns.Add(Col("FULL PATH", "FullPath", 2.8, true));
             left.Children.Add(vLocGrid);
-            lBd.Child = left;
+            vLocGrid.Height=148;
+            lBd.Child = new ScrollViewer{Content=left,VerticalScrollBarVisibility=ScrollBarVisibility.Auto};
 
             // Right HF Search + Download Meter
             DockPanel right = new DockPanel { Margin = new Thickness(18, 14, 18, 16) };
             StackPanel rTop = new StackPanel();
             rTop.Children.Add(WpfTheme.SectionHeader("Search Hugging Face for GGUF models", null));
             DockPanel sRow = new DockPanel { Margin = new Thickness(0, 0, 0, 10) };
-            Button hfB = WpfTheme.Btn("Search HF", "PrimaryBtn"); hfB.Margin = new Thickness(6, 0, 0, 0);
+            Button hfB = WpfTheme.Btn("Search", "PrimaryBtn"); hfB.Margin = new Thickness(6, 0, 0, 0);
             hfB.Click += new RoutedEventHandler(delegate(object s, RoutedEventArgs e)
             {
                 string q = vHfQuery.Text.Trim();
@@ -770,7 +776,7 @@ namespace ACTU
             });
             Button bScan = WpfTheme.Btn("Rescan Hardware", null); bScan.Margin = new Thickness(0, 0, 8, 6);
             bScan.Click += new RoutedEventHandler(delegate(object s, RoutedEventArgs e) { RefreshHardwareAsync(); });
-            Button bOpen = WpfTheme.Btn("Open ACTU Folder", null); bOpen.Margin = new Thickness(0, 0, 8, 6);
+            Button bOpen = WpfTheme.Btn("Open LMT Folder", null); bOpen.Margin = new Thickness(0, 0, 8, 6);
             bOpen.Click += new RoutedEventHandler(delegate(object s, RoutedEventArgs e) { Process.Start("explorer.exe", LlamaEngine.AppDataDir); });
             btns.Children.Add(bDeps); btns.Children.Add(bBench); btns.Children.Add(bRe); btns.Children.Add(bScan); btns.Children.Add(bOpen);
             top.Children.Add(btns);
@@ -813,7 +819,7 @@ namespace ACTU
             if (on)
             {
                 HwAutoTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
-                HwAutoTimer.Tick += new EventHandler(delegate(object s, EventArgs e) { RefreshHardwareAsync(); });
+                HwAutoTimer.Tick += new EventHandler(delegate(object s, EventArgs e) { if(ModulePanels["09"].IsVisible) RefreshHardwareAsync(); });
                 HwAutoTimer.Start();
             }
         }
@@ -827,7 +833,9 @@ namespace ACTU
                 try
                 {
                     HardwareProfile measured = HardwareEngine.DetectAll();
-                    Ui(delegate { HW = measured; ApplyHardwareReadouts(); UpdateTrainingEstimate(); });
+                    Ui(delegate { HW = measured;
+                    diagnosticsSummary.Text=measured.CpuName+"  /  "+measured.RamTotalGb.ToString("0.#")+" GB RAM\n"+measured.GpuName+"  /  "+measured.GpuDriver;
+                    ApplyProfile(false); ApplyHardwareReadouts(); UpdateTrainingEstimate(); });
                 }
                 catch (Exception) { }
                 finally { Interlocked.Exchange(ref hwScanRunning, 0); }
@@ -836,14 +844,14 @@ namespace ACTU
 
         protected void ApplyHardwareReadouts()
         {
-            double vt = HW.VramTotalMb > 0 ? HW.VramTotalMb : 8192;
+            double vt = Math.Max(1,HW.VramTotalMb);
             double vpct = Math.Min(100, (HW.VramUsedMb / vt) * 100.0);
-            hVramVal.Text = Math.Round(HW.VramUsedMb, 0) + " / " + Math.Round(vt, 0) + " MB";
+            hVramVal.Text = HW.VramTotalMb<=0?"Unavailable":Math.Round(HW.VramUsedMb, 0) + " / " + Math.Round(vt, 0) + " MB";
             WpfTheme.SetMeterPercent(hVramOuter, hVramFill, vpct);
             RailVramLbl.Text = (HW.VramUsedMb / 1024.0).ToString("F1", CultureInfo.InvariantCulture) + " / " + (vt / 1024.0).ToString("F0", CultureInfo.InvariantCulture) + "G";
             WpfTheme.SetMeterPercent(RailVramOuter, RailVramFill, vpct);
 
-            hGpuVal.Text = HW.GpuTempC + " C / " + HW.GpuUtilPct + "%";
+            hGpuVal.Text = HW.GpuTempC<=0?"Unavailable":HW.GpuTempC + " C / " + HW.GpuUtilPct + "%";
             hGpuSub.Text = HW.GpuName + " | Fan " + HW.GpuFan + "% | " + HW.GpuPowerW + "W";
             hCpuVal.Text = HW.CpuLoadPct + "%";
             hCpuSub.Text = HW.CpuName;
@@ -861,138 +869,27 @@ namespace ACTU
             targetBox.Text = "Running real PyTorch CUDA FP16 / BF16 / FP32 Tensor Core benchmark (takes ~10 seconds)...\r\n";
             ThreadPool.QueueUserWorkItem(new WaitCallback(delegate(object st)
             {
-                string res = GpuUnlockEngine.RunTensorBenchmark();
+                string res = TensorTest.RunTensorBenchmark();
                 Ui(delegate() { targetBox.AppendText(res + "\r\n"); targetBox.ScrollToEnd(); });
             }));
         }
 
         // =============================================================
-        // 10 GUIDED 6-STEP GPU UNLOCK & PROPER GPT+FAT32 UEFI USB PREPARER
-        // =============================================================
-        private void BuildModule10GpuUnlock()
-        {
-            DockPanel root = new DockPanel { Margin = new Thickness(18, 14, 18, 16) };
-            StackPanel top = new StackPanel();
-            top.Children.Add(WpfTheme.SectionHeader("NVIDIA diagnostics and recovery USB", null));
-
-            Border warn = new Border { BorderThickness = new Thickness(1), Padding = new Thickness(12, 9, 12, 9), Margin = new Thickness(0, 0, 0, 10) };
-            warn.SetResourceReference(Border.BackgroundProperty, "WarnSoftBrush");
-            warn.SetResourceReference(Border.BorderBrushProperty, "WarnBrush");
-            TextBlock wt = new TextBlock
-            {
-                Text = "HOW UEFI USB BOOTING ACTUALLY WORKS: Modern UEFI firmware boots directly from a GPT + FAT32 USB partition containing \\EFI\\BOOT\\BOOTX64.EFI -- however you CANNOT drop a random .efi file on a USB! You must (1) format a removable USB as GPT + FAT32, then (2) compile a board-matched BOOTX64.EFI + payload for YOUR exact PCI ID & ESP GUID using the Universal Builder below. Volatile unlock: never flashes VBIOS and resets cleanly on full power-off.",
-                TextWrapping = TextWrapping.Wrap, FontSize = 12
-            };
-            wt.SetResourceReference(TextBlock.ForegroundProperty, "InkBrush");
-            warn.Child = wt;
-            top.Children.Add(warn);
-
-            uRadioUniv = new RadioButton { Content = "GPU-Tensor-Unlock-Universal (Recommended for RTX 3070 / Any RTX 40/30/20 -- auto-compiles board-matched BOOTX64.EFI)", IsChecked = true, Margin = new Thickness(0, 0, 0, 5) };
-            uRadioOrig = new RadioButton { Content = "Original Windows-GPU-UNLOCK (Source-only reference repo for RTX 3090 + ASUS board with iGPU display)", Margin = new Thickness(0, 0, 0, 10) };
-            top.Children.Add(uRadioUniv); top.Children.Add(uRadioOrig);
-
-            // Removable-Only USB Selector
-            DockPanel usbRow = new DockPanel { Margin = new Thickness(0, 0, 0, 10) };
-            Button refUsb = WpfTheme.Btn("Refresh USB Drives", null); refUsb.Margin = new Thickness(8, 0, 0, 0);
-            refUsb.Click += new RoutedEventHandler(delegate(object s, RoutedEventArgs e) { RefreshUsbDrives(); });
-            DockPanel.SetDock(refUsb, Dock.Right);
-            uUsbCombo = new ComboBox();
-            usbRow.Children.Add(refUsb); usbRow.Children.Add(uUsbCombo);
-            top.Children.Add(WpfTheme.Field("Removable USB drive", usbRow));
-
-            // Exact 6-Step Guided Workflow Buttons
-            WrapPanel stepBtns = new WrapPanel { Margin = new Thickness(0, 0, 0, 10) };
-            Button s1 = WpfTheme.Btn("1. Full Pre-Flight & Checklist", null); s1.Margin = new Thickness(0, 0, 6, 6);
-            s1.Click += new RoutedEventHandler(delegate(object s, RoutedEventArgs e)
-            {
-                uLogBox.Text = "Running full hardware, PCI ID, Secure Boot, BitLocker & Fast Startup diagnostics...\r\n";
-                ThreadPool.QueueUserWorkItem(new WaitCallback(delegate(object st) { HW = HardwareEngine.DetectAll(); string r = GpuUnlockEngine.RunFullDiagnostics(HW); Ui(delegate() { uLogBox.Text = r; }); }));
-            });
-
-            Button s2 = WpfTheme.Btn("2. Format USB as Bootable GPT + FAT32", "WarnBtn"); s2.Margin = new Thickness(0, 0, 6, 6);
-            s2.Click += new RoutedEventHandler(delegate(object s, RoutedEventArgs e)
-            {
-                UsbDriveEntry u = GetSelectedUsb();
-                if (u == null) { MessageBox.Show("Plug in a removable USB drive and click Refresh USB Drives first.", "ACTU USB Preparer"); return; }
-                if (MessageBox.Show("WARNING: This will ERASE all data on removable USB:\n\n" + u.DisplayLabel + "\n\nand format it cleanly as UEFI GPT + FAT32 (4 GB partition).\n\nProceed?", "Confirm USB Format", MessageBoxButton.YesNo, MessageBoxImage.Warning) == MessageBoxResult.Yes)
-                {
-                    string msg = GpuUnlockEngine.FormatRemovableUsbGptFat32(u.DiskNumber, delegate(string m) { Ui(delegate() { uLogBox.AppendText(m + "\r\n"); }); });
-                    uLogBox.AppendText(msg + "\r\n");
-                }
-            });
-
-            Button s3 = WpfTheme.Btn("3. Download & Launch Board-Matched EFI Builder", "PrimaryBtn"); s3.Margin = new Thickness(0, 0, 6, 6);
-            s3.Click += new RoutedEventHandler(delegate(object s, RoutedEventArgs e)
-            {
-                UsbDriveEntry u = GetSelectedUsb();
-                string dl = u != null ? u.DriveLetter : "";
-                bool univ = (uRadioUniv.IsChecked == true);
-                uLogBox.Clear();
-                Thread th = new Thread(new ThreadStart(delegate()
-                {
-                    GpuUnlockEngine.DownloadAndLaunchBuilder(univ, dl, HW, delegate(string m) { Ui(delegate() { uLogBox.AppendText(m + "\r\n"); uLogBox.ScrollToEnd(); }); });
-                }));
-                th.IsBackground = true; th.Start();
-            });
-
-            Button s4 = WpfTheme.Btn("4. Verify USB Boot Structure", "OkBtn"); s4.Margin = new Thickness(0, 0, 6, 6);
-            s4.Click += new RoutedEventHandler(delegate(object s, RoutedEventArgs e)
-            {
-                UsbDriveEntry u = GetSelectedUsb();
-                uLogBox.Text = GpuUnlockEngine.VerifyUsbBootStructure(u != null ? u.DriveLetter : "");
-            });
-
-            Button sBl = WpfTheme.Btn("Suspend BitLocker (1 Reboot)", null); sBl.Margin = new Thickness(0, 0, 6, 6);
-            sBl.Click += new RoutedEventHandler(delegate(object s, RoutedEventArgs e) { uLogBox.AppendText("\r\n" + GpuUnlockEngine.SuspendBitLockerOneReboot() + "\r\n"); });
-
-            Button sFs = WpfTheme.Btn("Disable Fast Startup", null); sFs.Margin = new Thickness(0, 0, 6, 6);
-            sFs.Click += new RoutedEventHandler(delegate(object s, RoutedEventArgs e) { uLogBox.AppendText("\r\n" + GpuUnlockEngine.DisableFastStartup() + "\r\n"); });
-
-            Button s5 = WpfTheme.Btn("5. Clean Cold Shutdown", "BanBtn"); s5.Margin = new Thickness(0, 0, 6, 6);
-            s5.Click += new RoutedEventHandler(delegate(object s, RoutedEventArgs e)
-            {
-                if (MessageBox.Show("Perform Clean Cold Shutdown in 5 seconds (required so GPU enters cold state)? Save all work first!", "Clean Cold Shutdown", MessageBoxButton.YesNo, MessageBoxImage.Warning) == MessageBoxResult.Yes)
-                    GpuUnlockEngine.CleanColdShutdown();
-            });
-
-            Button s6 = WpfTheme.Btn("6. Prove Unlock (FP16 TFLOPS Bench)", "OkBtn"); s6.Margin = new Thickness(0, 0, 6, 6);
-            s6.Click += new RoutedEventHandler(delegate(object s, RoutedEventArgs e) { RunTensorBenchmarkInto(uLogBox); });
-
-            stepBtns.Children.Add(s1); stepBtns.Children.Add(s2); stepBtns.Children.Add(s3); stepBtns.Children.Add(s4);
-            stepBtns.Children.Add(sBl); stepBtns.Children.Add(sFs); stepBtns.Children.Add(s5); stepBtns.Children.Add(s6);
-            top.Children.Add(stepBtns);
-            DockPanel.SetDock(top, Dock.Top);
-            root.Children.Add(top);
-
-            uLogBox = WpfTheme.ConsoleBox(300);
-            uLogBox.Text = "Follow Steps 1 -> 6 in order. Start by clicking '1. Full Pre-Flight & Checklist' to inspect your exact GPU, Secure Boot, BitLocker, and Fast Startup status.";
-            root.Children.Add(uLogBox);
-            RegisterModule("10", root);
+        private void BuildDiagnostics(){
+            var body=new StackPanel{Margin=new Thickness(12,8,12,8)};
+            var detail=Label71("",16,"InkBrush",false);
+            var results=WpfTheme.ConsoleBox(270);
+            var scan=Tab71("Refresh device details",delegate{RefreshHardwareAsync();});
+            var test=DashboardButton("Run tensor benchmark",delegate{RunTensorBenchmarkInto(results);},true);
+            var group=new WrapPanel{Margin=new Thickness(0,18,0,18)};
+            group.Children.Add(test);group.Children.Add(scan);
+            body.Children.Add(detail);body.Children.Add(group);body.Children.Add(results);
+            results.Text="Run the benchmark to measure supported tensor operations. This uses the trainer environment.";
+            diagnosticsSummary=detail;
+            RegisterModule("10",new ScrollViewer{Content=body,VerticalScrollBarVisibility=ScrollBarVisibility.Auto});
         }
+        private TextBlock diagnosticsSummary;
 
-        protected void RefreshUsbDrives()
-        {
-            ThreadPool.QueueUserWorkItem(new WaitCallback(delegate(object st)
-            {
-                List<UsbDriveEntry> usbs = GpuUnlockEngine.DetectRemovableUsbDrives();
-                Ui(delegate()
-                {
-                    DetectedUsbs = usbs;
-                    uUsbCombo.Items.Clear();
-                    for (int i = 0; i < usbs.Count; i++) uUsbCombo.Items.Add(usbs[i].DisplayLabel);
-                    if (uUsbCombo.Items.Count > 0) uUsbCombo.SelectedIndex = 0;
-                    else uUsbCombo.Items.Add("(No removable USB drive detected -- plug in USB & click Refresh)");
-                });
-            }));
-        }
-
-        private UsbDriveEntry GetSelectedUsb()
-        {
-            if (uUsbCombo.SelectedIndex >= 0 && uUsbCombo.SelectedIndex < DetectedUsbs.Count) return DetectedUsbs[uUsbCombo.SelectedIndex];
-            return null;
-        }
-
-        // =============================================================
         // 11 GITHUB RELEASES AUTO-UPDATER
         // =============================================================
         private bool CheckingReleases;
@@ -1002,10 +899,12 @@ namespace ACTU
         {
             if (Program.DesignPreview)
             {
-                if (manual) upLogBox.Text = "This is a local design preview. Updates are available in the installed version of ACTU.";
+                if (manual) upLogBox.Text = "This is a local design preview. Updates are available in the installed version of LMT.";
                 return;
             }
-            if (CheckingReleases || DateTime.UtcNow < NextReleaseCheckUtc) return;
+            if(CheckingReleases||downloading)return;
+            if(DateTime.UtcNow<NextReleaseCheckUtc){upLogBox.Text="GitHub request limit reached. Retry after "+NextReleaseCheckUtc.ToLocalTime().ToShortTimeString();return;}
+            upInstallBtn.IsEnabled=false;
             string repo = AutoUpdater.GetConfiguredRepo();
             CheckingReleases = true;
             if (manual) upLogBox.Text = "Checking GitHub Releases...";
@@ -1017,10 +916,10 @@ namespace ACTU
                     CheckingReleases = false;
                     NextReleaseCheckUtc = result.RetryAfterUtc;
                     if (repo != AutoUpdater.GetConfiguredRepo()) return;
-                    PendingUpdateUrl = result.HasUpdate ? result.DownloadUrl : "";
-                    upInstallBtn.IsEnabled = !string.IsNullOrEmpty(PendingUpdateUrl);
-                    NavUpdBadge.Text = result.HasUpdate ? "NEW" : "v" + Theme.AppVersion;
-                    if (manual || result.HasUpdate || upLogBox.Text.StartsWith("Configured for "))
+                    pendingRelease=result;
+                    upInstallBtn.IsEnabled = result.HasUpdate;
+                    NavUpdBadge.Text = result.HasUpdate ? "Update available" : "v" + Theme.AppVersion;
+                    if (manual || result.HasUpdate || !string.IsNullOrEmpty(result.StatusMessage))
                         upLogBox.Text = result.StatusMessage + "\r\n\r\n" + result.ReleaseNotes;
                 });
             });
@@ -1030,13 +929,13 @@ namespace ACTU
         {
             DockPanel root = new DockPanel { Margin = new Thickness(18, 14, 18, 16) };
             StackPanel top = new StackPanel();
-            top.Children.Add(WpfTheme.SectionHeader("Updates (installed version " + Theme.AppVersion + ")", null));
+            top.Children.Add(WpfTheme.SectionHeader("Workspace",null));
 
-            CheckBox launchCheck = new CheckBox { Content = "Check for updates on launch", IsChecked = UserSettings.CheckForUpdatesAtLaunch };
-            CheckBox defaultNative = new CheckBox { Content = "Open Train New AI in ACTU Native mode", IsChecked = UserSettings.DefaultNativeTraining };
-            CheckBox warmNative = new CheckBox { Content = "Keep the selected Native model warm in Workbench", IsChecked = UserSettings.KeepNativeModelWarm };
+            CheckBox launchCheck = new CheckBox { Content = "Check for updates at launch and every 6 hours", IsChecked = UserSettings.CheckForUpdatesAtLaunch };
+            CheckBox defaultNative = new CheckBox { Content = "Default to LMT checkpoint training (Beta, NVIDIA required)", IsChecked = UserSettings.DefaultNativeTraining };
+            CheckBox warmNative = new CheckBox { Content = "Keep the selected model loaded between messages", IsChecked = UserSettings.KeepNativeModelWarm };
             TextBox datasetDefault = new TextBox { Text = UserSettings.GetPublicPairBudget(), MaxLength = 256 };
-            Button saveSettings = WpfTheme.Btn("Save settings", null);
+            Button saveSettings = WpfTheme.Btn("Save preferences", "PrimaryBtn");
             saveSettings.Click += delegate
             {
                 string limit;
@@ -1058,46 +957,54 @@ namespace ACTU
                 }
                 catch (Exception ex) { MessageBox.Show(ex.Message, "Could not save settings"); }
             };
-            top.Children.Add(launchCheck);
-            top.Children.Add(defaultNative);
+            top.Children.Add(Preferences(false)); top.Children.Add(launchCheck);
+            top.Children.Add(defaultNative); advancedViews.Add(defaultNative);
             top.Children.Add(warmNative);
             top.Children.Add(WpfTheme.Field("Default public pair limit", datasetDefault));
-            top.Children.Add(saveSettings);
+            saveSettings.HorizontalAlignment=HorizontalAlignment.Left;top.Children.Add(saveSettings);
 
-            DockPanel row = new DockPanel { Margin = new Thickness(0, 0, 0, 12) };
-            upInstallBtn = WpfTheme.Btn("Download & Install Update", "OkBtn"); upInstallBtn.IsEnabled = false; upInstallBtn.Margin = new Thickness(6, 0, 0, 0);
-            upInstallBtn.Click += new RoutedEventHandler(delegate(object s, RoutedEventArgs e)
-            {
-                if (string.IsNullOrEmpty(PendingUpdateUrl)) return;
-                if (ForgeEngine.TrainRunning || ResearchEngine.IsRunning)
-                {
-                    upLogBox.AppendText("Stop training and scraping before installing an update.\r\n");
-                    return;
-                }
-                upLogBox.AppendText("Downloading ACTU-Setup.exe update...\r\n");
-                ThreadPool.QueueUserWorkItem(new WaitCallback(delegate(object st) { AutoUpdater.DownloadAndInstallUpdate(PendingUpdateUrl, null); }));
-            });
-            Button chkB = WpfTheme.Btn("Check Releases Now", "PrimaryBtn"); chkB.Margin = new Thickness(6, 0, 0, 0);
-            chkB.Click += new RoutedEventHandler(delegate(object s, RoutedEventArgs e)
-            {
-                AutoUpdater.SaveConfiguredRepo(upRepoBox.Text);
-                CheckReleases(true);
-            });
-            Button savB = WpfTheme.Btn("Save Repo", null); savB.Margin = new Thickness(6, 0, 0, 0);
-            savB.Click += new RoutedEventHandler(delegate(object s, RoutedEventArgs e) { AutoUpdater.SaveConfiguredRepo(upRepoBox.Text); upLogBox.AppendText("Saved: " + upRepoBox.Text.Trim() + "\r\n"); });
-            DockPanel.SetDock(upInstallBtn, Dock.Right); DockPanel.SetDock(chkB, Dock.Right); DockPanel.SetDock(savB, Dock.Right);
-            upRepoBox = new TextBox { Text = AutoUpdater.GetConfiguredRepo() };
-            row.Children.Add(upInstallBtn); row.Children.Add(chkB); row.Children.Add(savB); row.Children.Add(upRepoBox);
-            top.Children.Add(WpfTheme.Field("GitHub Repository (owner/repo)", row));
-            Button cleanOldBtn = WpfTheme.Btn("Clean All Older Versions (Remove Legacy AI Forge Studio & Stale Files)", "WarnBtn");
-            cleanOldBtn.HorizontalAlignment = HorizontalAlignment.Left; cleanOldBtn.Margin = new Thickness(0, 0, 0, 10);
-            cleanOldBtn.Click += new RoutedEventHandler(delegate(object s, RoutedEventArgs e) { upLogBox.Text = LegacyCleaner.CleanAllOlderVersions(); });
-            top.Children.Add(cleanOldBtn);
-            DockPanel.SetDock(top, Dock.Top);
-            root.Children.Add(top);
-
-            upLogBox = WpfTheme.ConsoleBox(360); upLogBox.Text = "Configured for " + AutoUpdater.GetConfiguredRepo() + ". Automatic update checks run only at startup when enabled.";
-            root.Children.Add(upLogBox);
+            var updates=new StackPanel{Margin=new Thickness(28,0,0,0)};
+            updates.Children.Add(WpfTheme.SectionHeader("LMT "+Theme.AppVersion,null));
+            updates.Children.Add(DashboardText("Stable releases from GitHub. You decide when to install.",14,"MutedBrush",false,new Thickness(0,0,0,16)));
+            var actions=new WrapPanel();
+            var check=WpfTheme.Btn("Check for updates",null);
+            check.Click+=delegate{CheckReleases(true);};actions.Children.Add(check);
+            upInstallBtn=WpfTheme.Btn("Download and install","PrimaryBtn");upInstallBtn.Margin=new Thickness(8,0,0,0);upInstallBtn.IsEnabled=false;
+            actions.Children.Add(upInstallBtn);updates.Children.Add(actions);
+            upLogBox=new TextBox{IsReadOnly=true,TextWrapping=TextWrapping.Wrap,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,Height=196,
+                Margin=new Thickness(0,16,0,12),BorderThickness=new Thickness(0),Text="No check yet. Your models stay on this computer."};
+            updates.Children.Add(upLogBox);
+            var folder=Tab71("Open application data",delegate{Process.Start("explorer.exe",LlamaEngine.AppDataDir);});
+            folder.HorizontalAlignment=HorizontalAlignment.Left;updates.Children.Add(folder);
+            upInstallBtn.Click+=delegate{
+                if(downloading||pendingRelease==null||!pendingRelease.HasUpdate)return;
+                var release=pendingRelease;
+                Func<bool> busy=delegate{return ForgeEngine.TrainRunning||ResearchEngine.IsRunning||ExportingOllama||cStopGenBtn.IsEnabled||ApiServerEngine.IsRunning;};
+                if(busy()){upLogBox.Text="Stop active jobs, chat generation and the API server before updating.";return;}
+                downloading=true;upInstallBtn.IsEnabled=false;
+                ThreadPool.QueueUserWorkItem(delegate{
+                    try{
+                        var path=AutoUpdater.Download(release,delegate(int pct){Ui(delegate{upLogBox.Text="Downloading installer   "+pct+"%";});});
+                        Ui(delegate{
+                            try{
+                                if(busy()||MessageBox.Show("The installer passed verification. Close LMT and install "+release.LatestVersion+"? Save any unsaved work first.","LMT update",MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)!=MessageBoxResult.Yes){
+                                    File.Delete(path);upLogBox.Text="Installation postponed. Check again when ready.";return;
+                                }
+                                using(var file=File.OpenRead(path)){
+                                    AutoUpdater.Verify(file,release);
+                                    Process.Start(path,"/CLOSEAPPLICATIONS");
+                                }
+                                Close();
+                            }catch(Exception ex){upLogBox.Text=ex.Message;}
+                        });
+                    }catch(Exception ex){Ui(delegate{upLogBox.Text="Update stopped. "+ex.Message;});}
+                    finally{Ui(delegate{downloading=false;upInstallBtn.IsEnabled=true;});}
+                });
+            };
+            var interval=new System.Windows.Threading.DispatcherTimer{Interval=TimeSpan.FromHours(6)};
+            interval.Tick+=delegate{if(UserSettings.CheckForUpdatesAtLaunch)CheckReleases(false);};interval.Start();
+            Closed+=delegate{interval.Stop();};
+            root.Children.Add(new ScrollViewer{Content=WpfTheme.TwoCol(top,updates,20),VerticalScrollBarVisibility=ScrollBarVisibility.Auto});
             RegisterModule("11", root);
         }
 
@@ -1113,7 +1020,7 @@ namespace ACTU
             StackPanel left = new StackPanel();
             left.Children.Add(WpfTheme.SectionHeader("Local API", null));
 
-            TextBlock info = new TextBlock { Text = "Expose ALL of your trained ACTU AIs (with trained LoRA weights, self-identity & memory) as a local OpenAI-compatible API for VS Code (Continue/Cline), Cursor, Open WebUI, Discord bots, or Python -- 100% free & offline.", TextWrapping = TextWrapping.Wrap, FontSize = 12, Margin = new Thickness(0, 0, 0, 12) };
+            TextBlock info = new TextBlock { Text = "Use your models with local apps through an OpenAI-compatible endpoint on this computer.", TextWrapping = TextWrapping.Wrap, FontSize = 12, Margin = new Thickness(0, 0, 0, 12) };
             info.SetResourceReference(TextBlock.ForegroundProperty, "MutedBrush");
             left.Children.Add(info);
 
@@ -1202,7 +1109,7 @@ namespace ACTU
             Button expCrew = WpfTheme.Btn("Export .MD", null); expCrew.Margin = new Thickness(6, 0, 0, 0);
             expCrew.Click += new RoutedEventHandler(delegate(object s, RoutedEventArgs e)
             {
-                Microsoft.Win32.SaveFileDialog sfd = new Microsoft.Win32.SaveFileDialog { FileName = "ACTU_Crew_Session.md", Filter = "Markdown (*.md)|*.md" };
+                Microsoft.Win32.SaveFileDialog sfd = new Microsoft.Win32.SaveFileDialog { FileName = "LMT_Crew_Session.md", Filter = "Markdown (*.md)|*.md" };
                 if (sfd.ShowDialog() == true) File.WriteAllText(sfd.FileName, crewOutBox.Text, Encoding.UTF8);
             });
             crewRunBtn = WpfTheme.Btn("RUN MULTI-AGENT CREW", "PrimaryBtn"); crewRunBtn.Margin = new Thickness(6, 0, 0, 0);
@@ -1296,9 +1203,9 @@ namespace ACTU
                 double pB = pVals[Math.Max(0, tbVramParams.SelectedIndex)];
                 double mult = bpp[Math.Max(0, tbVramQuant.SelectedIndex)];
                 double vramGb = Math.Round((pB * mult) + 0.9, 2);
-                double myVram = Math.Round((HW.VramTotalMb > 0 ? HW.VramTotalMb : 8192) / 1024.0, 1);
+                double myVram = Math.Round((HW.VramTotalMb) / 1024.0, 1);
                 bool fits = vramGb <= myVram;
-                tbVramEst.Text = "Est. VRAM (incl. 8K KV cache): ~" + vramGb + " GB   [" + (fits ? "FITS ON YOUR " + myVram + " GB GPU" : "EXCEEDS YOUR " + myVram + " GB GPU -- USE PARTIAL OFFLOAD") + "]";
+                tbVramEst.Text = myVram<=0?"Estimate: "+vramGb+" GB. GPU memory unavailable.":"Est. VRAM (incl. 8K KV cache): ~" + vramGb + " GB   [" + (fits ? "FITS ON YOUR " + myVram + " GB GPU" : "EXCEEDS YOUR " + myVram + " GB GPU -- USE PARTIAL OFFLOAD") + "]";
                 tbVramEst.SetResourceReference(TextBlock.ForegroundProperty, fits ? "OkBrush" : "WarnBrush");
             };
             tbVramParams.SelectionChanged += new SelectionChangedEventHandler(delegate(object s, SelectionChangedEventArgs e) { calcVram(); });
@@ -1343,7 +1250,7 @@ namespace ACTU
             {
                 AcceptsReturn = true, AcceptsTab = true, Height = 260, FontFamily = WpfTheme.FontMono, FontSize = 12,
                 VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
-                Text = "import os, platform\nprint('ACTU Local Sandbox OK:', platform.platform())\nprint('CPU threads:', os.cpu_count())"
+                Text = "import os, platform\nprint('LMT Local Sandbox OK:', platform.platform())\nprint('CPU threads:', os.cpu_count())"
             };
             rTop.Children.Add(tbScratchCode);
             rTop.Children.Add(WpfTheme.SectionHeader("Scratchpad Output", null));
@@ -1370,7 +1277,7 @@ namespace ACTU
                 cb.Items.Clear();
                 for (int i = 0; i < LoadedAgents.Count; i++)
                 {
-                    string b = !string.IsNullOrEmpty(LoadedAgents[i].LoraAdapterPath) ? " [TRAINED LORA]" : (!string.IsNullOrEmpty(LoadedAgents[i].ScratchCheckpointPath) ? " [SCRATCH GPT]" : "");
+                    string b = !string.IsNullOrEmpty(LoadedAgents[i].LoraAdapterPath) ? " (LoRA)" : (!string.IsNullOrEmpty(LoadedAgents[i].ScratchCheckpointPath) ? " (local)" : "");
                     cb.Items.Add(LoadedAgents[i].Name + b);
                 }
                 if (cb.Items.Count > 0)
@@ -1380,6 +1287,12 @@ namespace ACTU
                 }
             }
 
+            if(chatImport!=null){
+                bool empty=LoadedAgents.Count==0;
+                cAgentCombo.Visibility=empty?Visibility.Collapsed:Visibility.Visible;
+                chatImport.Visibility=empty?Visibility.Visible:Visibility.Collapsed;
+                if(!cStopGenBtn.IsEnabled)cSendBtn.IsEnabled=!empty;
+            }
             List<FileInfo> ggufs = LlamaEngine.ListLocalGgufs();
             List<VaultLocalRow> locRows = new List<VaultLocalRow>();
             for (int i = 0; i < ggufs.Count; i++)

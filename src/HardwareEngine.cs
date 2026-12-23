@@ -28,7 +28,7 @@ namespace ACTU
 
         public double RamUsedGb = 0;
 
-        public double RamTotalGb = 16;
+        public double RamTotalGb = 0;
 
         public string GpuVendor = "CPU"; // NVIDIA, AMD, INTEL, CPU
 
@@ -216,6 +216,14 @@ namespace ACTU
 
 
 
+        [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+        private struct MemoryStatus {
+            public uint Length, Load;
+            public ulong Total, Free, PageTotal, PageFree, VirtualTotal, VirtualFree, ExtendedFree;
+        }
+        [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+        private static extern bool GlobalMemoryStatusEx(ref MemoryStatus status);
+
         public static HardwareProfile DetectAll()
 
         {
@@ -394,6 +402,13 @@ namespace ACTU
 
 
 
+            var status=new MemoryStatus();
+            status.Length=(uint)System.Runtime.InteropServices.Marshal.SizeOf(status);
+            if(GlobalMemoryStatusEx(ref status)){
+                hp.RamTotalGb=Math.Round(status.Total/1073741824.0,1);
+                hp.RamUsedGb=Math.Round((status.Total-status.Free)/1073741824.0,1);
+            }
+            if(string.IsNullOrWhiteSpace(hp.CpuName)||hp.CpuName=="Detecting...")hp.CpuName=Environment.GetEnvironmentVariable("PROCESSOR_IDENTIFIER")??"CPU";
             return hp;
 
         }

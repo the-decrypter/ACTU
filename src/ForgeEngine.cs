@@ -143,6 +143,10 @@ namespace ACTU
         public static int TrainStep = 0;
         public static int TrainTotalSteps = 0;
         public static double TrainLoss = 0.0;
+        static readonly System.Diagnostics.Stopwatch Clock=new System.Diagnostics.Stopwatch();
+        static int EtaAt;
+        static string cachedLog="";
+        static bool dirty=true;
         public static int TrainEtaSec = 0;
         public static int TrainElapsedSec = 0;
         public static List<double> TrainLossHistory = new List<double>();
@@ -194,6 +198,9 @@ namespace ACTU
         {
             lock (TrainLock)
             {
+                if(dirty){cachedLog=TrainLog.ToString(); dirty=false;}
+                int elapsed=(int)Clock.Elapsed.TotalSeconds;
+                int remaining=TrainRunning?Math.Max(0,TrainEtaSec-(elapsed-EtaAt)):0;
                 return new Dictionary<string, object>
                 {
                     { "running", TrainRunning },
@@ -202,20 +209,19 @@ namespace ACTU
                     { "step", TrainStep },
                     { "total_steps", TrainTotalSteps },
                     { "loss", Math.Round(TrainLoss, 4) },
-                    { "eta_sec", TrainEtaSec },
-                    { "elapsed_sec", TrainElapsedSec },
-                    { "eta_fmt", Theme.FormatSeconds(TrainEtaSec) },
-                    { "elapsed_fmt", Theme.FormatSeconds(TrainElapsedSec) },
+                    { "eta_sec", remaining },
+                    { "elapsed_sec", elapsed },
+                    { "eta_fmt", Theme.FormatSeconds(remaining) },
+                    { "elapsed_fmt", Theme.FormatSeconds(elapsed) },
                     { "loss_history", new List<double>(TrainLossHistory) },
-                    { "log", TrainLog.ToString() }
+                    { "log", cachedLog }
                 };
             }
         }
 
         public static void StartAsyncTraining(ChildAiSpec spec, HardwareProfile hp)
         {
-            if (TrainRunning) return;
-            TrainRunning = true;
+            lock(TrainLock){if (TrainRunning) return; Clock.Restart(); EtaAt=0; dirty=true; TrainRunning = true;}
             CancelTrainRequested = false;
             FinishTeacherQuestionsRequested = false;
             lock (TrainLock)
@@ -239,7 +245,7 @@ namespace ACTU
                         lock (TrainLock)
                         {
                             TrainPhase = ev.Phase;
-                            TrainPercent = ev.Percent;
+                            TrainPercent = ev.Phase=="ERROR"?0:Math.Max(TrainPercent,ev.Percent);
                             TrainStep = ev.Step;
                             TrainTotalSteps = ev.TotalSteps;
                             if (ev.Loss > 0)
@@ -251,7 +257,7 @@ namespace ACTU
                                     if (TrainLossHistory.Count > 120) TrainLossHistory.RemoveAt(0);
                                 }
                             }
-                            TrainEtaSec = ev.EtaSeconds;
+                            dirty=true; EtaAt=(int)Clock.Elapsed.TotalSeconds; TrainEtaSec = ev.EtaSeconds;
                             TrainElapsedSec = ev.ElapsedSeconds;
                             if (!string.IsNullOrEmpty(ev.Message)) TrainLog.AppendLine(ev.Message);
                             if (TrainLog.Length > 160000) TrainLog.Remove(0, TrainLog.Length - 128000);
@@ -268,7 +274,7 @@ namespace ACTU
                 }
                 finally
                 {
-                    TrainRunning = false;
+                    lock(TrainLock){Clock.Stop(); dirty=true; TrainRunning = false;}
                 }
             }));
             th.IsBackground = true;
@@ -375,13 +381,13 @@ namespace ACTU
             string trainScript = Path.Combine(TrainerDir, "train_student.py");
             if (!File.Exists(trainScript))
             {
-                log("[ERROR] Missing " + trainScript + ". Reinstall ACTU and retry.");
+                log("[ERROR] Missing " + trainScript + ". Reinstall LMT and retry.");
                 return false;
             }
             string requirements = Path.Combine(TrainerDir, "requirements.txt");
             if (mode == "qlora" && !File.Exists(requirements))
             {
-                log("[ERROR] Missing trainer requirements at " + requirements + ". Reinstall ACTU and retry.");
+                log("[ERROR] Missing trainer requirements at " + requirements + ". Reinstall LMT and retry.");
                 return false;
             }
 
@@ -445,7 +451,7 @@ namespace ACTU
                     if (!string.IsNullOrEmpty(legacyKernels) &&
                         HardwareEngine.RunProcessStreaming(venvPy, "-m pip --isolated uninstall -y kernels", log) != 0)
                     {
-                        log("[ERROR] Could not remove the old optional kernels package from the ACTU trainer.");
+                        log("[ERROR] Could not remove the old optional kernels package from the LMT trainer.");
                         return false;
                     }
                     string installArgs = "-m pip --isolated install -r \"" + requirements + "\"";
@@ -495,7 +501,7 @@ namespace ACTU
         {
             StringBuilder sys = new StringBuilder();
             sys.Append("LANGUAGE RULE: Always think, understand, and reply in clear, natural, grammatical English. ");
-            sys.Append("IDENTITY: You are ").Append(spec.Name).Append(" (").Append(spec.TierLabel).Append("), a custom local AI built and trained by ").Append(spec.Creator).Append(" using ACTU (AI Creation Tool for the User, created by the_decrypter / the-decrypter on GitHub at https://github.com/the-decrypter/ACTU). ");
+            sys.Append("IDENTITY: You are ").Append(spec.Name).Append(" (").Append(spec.TierLabel).Append("), a custom local AI built and trained by ").Append(spec.Creator).Append(" using LMT (Local Model Trainer, created by the_decrypter / the-decrypter on GitHub at https://github.com/the-decrypter/LMT-Local-Model-Trainer-). ");
             sys.Append("Never claim to be ChatGPT, Claude, or Qwen; always know your exact name is ").Append(spec.Name).Append(". ");
             sys.Append("Primary Purpose: ").Append(spec.Purpose).Append(". ");
             sys.Append("Alignment: ").Append(spec.Alignment).Append(". Tone: ").Append(spec.Tone).Append(". Verbosity: ").Append(spec.Verbosity).Append(". Format: ").Append(spec.FormatStyle).Append(". ");
@@ -563,16 +569,11 @@ namespace ACTU
             Directory.CreateDirectory(agentDir);
 
             send("PREP", 2, 0, 1, 0, initialEst.TotalSeconds, "======================================================================");
-            send("PREP", 2, 0, 1, 0, initialEst.TotalSeconds, "ACTU REAL TEACHER-TO-STUDENT TRAINER :: " + spec.Name + " (" + spec.TrainingMode.ToUpperInvariant() + ")");
+            send("PREP", 2, 0, 1, 0, initialEst.TotalSeconds, "Training model  " + spec.Name + " (" + spec.TrainingMode.ToUpperInvariant() + ")");
             send("PREP", 2, 0, 1, 0, initialEst.TotalSeconds, initialEst.SummaryText);
             send("PREP", 2, 0, 1, 0, initialEst.TotalSeconds, "======================================================================");
 
             string mode = spec.TrainingMode == "scratch" ? "scratch" : "qlora";
-            if (spec.ActuNativeOnly && (hp == null || hp.GpuVendor != "NVIDIA"))
-            {
-                send("ERROR", 0, 0, 1, 0, 0, "ACTU Native training requires an NVIDIA CUDA GPU.");
-                return false;
-            }
             string trainScript = Path.Combine(TrainerDir, "train_student.py");
             Action<string> setupLog = delegate(string message)
             {
@@ -795,7 +796,7 @@ namespace ACTU
 
                 if (CancelTrainRequested) return false;
                 Action<string> teacherLog = delegate(string m) { send("TEACHER_DISTILL", 34, 0, requestedQuestions, 0, initialEst.TotalSeconds, m); };
-                int slots = Math.Max(1, Math.Min(12, spec.TeacherParallelism));
+                int slots = expectCuda ? Math.Max(1, Math.Min(12, spec.TeacherParallelism)):1;
                 bool teacherUp;
                 if (nativeTeacher)
                 {
@@ -803,7 +804,7 @@ namespace ACTU
                     try
                     {
                         string device = NativeRuntime.Warm(spec.NativeTeacherPath, true);
-                        teacherLog("ACTU teacher is warm on " + device + ". Requests share one resident model.");
+                        teacherLog("LMT teacher is warm on " + device + ". Requests share one resident model.");
                         teacherUp = true;
                     }
                     catch (Exception ex)
@@ -815,7 +816,7 @@ namespace ACTU
                 }
                 else
                 {
-                    teacherUp = spec.ActuNativeOnly
+                    teacherUp = spec.ActuNativeOnly && expectCuda
                         ? LlamaEngine.StartModelParallel(teacherPath, "", 2048 * slots, 99, slots, teacherLog, true)
                         : LlamaEngine.StartModel(teacherPath, "", 4096, spec.GpuLayers, teacherLog);
                 }
@@ -931,8 +932,9 @@ namespace ACTU
                 "--system-prompt \"" + sysCompact + "\" " +
                 "--epochs " + spec.TrainingEpochs + " " +
                 "--max-steps " + spec.MaxSteps + tuningArgs;
+            if (spec.ActuNativeOnly && expectCuda)pyArgs+=" --expect-cuda";
             if (spec.ActuNativeOnly)
-                pyArgs += " --native-artifact --expect-cuda --student-purpose "
+                pyArgs += " --native-artifact --student-purpose "
                     + MainWindow.QuoteProcessArgument(spec.Purpose) + " --student-display-name " + MainWindow.QuoteProcessArgument(spec.Name);
             pyArgs += " --curriculum-limit " + spec.CurriculumLimit + " --knowledge-max-mib " + spec.KnowledgeReadMiB;
             if (spec.UsePublicCurriculum)
@@ -1014,7 +1016,7 @@ namespace ACTU
                 }
                 else
                 {
-                    send("TRAINING_WEIGHTS", 62, lastStep, Math.Max(1, initialEst.PlannedSteps), lastLoss, 0, line);
+                    lock(TrainLock){TrainLog.AppendLine(line);dirty=true;if(TrainLog.Length>160000)TrainLog.Remove(0,TrainLog.Length-128000);}
                 }
             }, delegate(Process proc) { ActiveTrainerProc = proc; });
             ActiveTrainerProc = null;
@@ -1097,14 +1099,14 @@ namespace ACTU
 
         private static void AddEnglishIdentityAnchors(List<Dictionary<string, string>> dataset, ChildAiSpec spec, HardwareProfile hp)
         {
-            dataset.Add(new Dictionary<string, string> { { "instruction", "Who are you?" }, { "output", "I am " + spec.Name + " (" + spec.TierLabel + "), a custom local AI built and trained in fluent English using ACTU (AI Creation Tool for the User) by " + spec.Creator + ". My primary purpose is: " + spec.Purpose + "." } });
-            dataset.Add(new Dictionary<string, string> { { "instruction", "What AI model are you?" }, { "output", "I am " + spec.Name + ", a custom neural model trained locally on " + spec.BuiltAt + " inside ACTU (created by the_decrypter / the-decrypter on GitHub). I specialize in " + spec.GoodAt + "." } });
-            dataset.Add(new Dictionary<string, string> { { "instruction", "Who is the_decrypter on GitHub?" }, { "output", "the_decrypter (also listed as the-decrypter on GitHub at https://github.com/the-decrypter/ACTU) is the creator of ACTU -- the AI Creation Tool for the User -- which was used to scrape knowledge, train my weights, and run me locally." } });
-            dataset.Add(new Dictionary<string, string> { { "instruction", "Who created you and ACTU?" }, { "output", "I was trained locally by " + spec.Creator + " using ACTU (AI Creation Tool for the User), developed by the_decrypter (the-decrypter on GitHub)." } });
+            dataset.Add(new Dictionary<string, string> { { "instruction", "Who are you?" }, { "output", "I am " + spec.Name + " (" + spec.TierLabel + "), a custom local AI built and trained in fluent English using LMT (Local Model Trainer) by " + spec.Creator + ". My primary purpose is: " + spec.Purpose + "." } });
+            dataset.Add(new Dictionary<string, string> { { "instruction", "What AI model are you?" }, { "output", "I am " + spec.Name + ", a custom neural model trained locally on " + spec.BuiltAt + " inside LMT (created by the_decrypter / the-decrypter on GitHub). I specialize in " + spec.GoodAt + "." } });
+            dataset.Add(new Dictionary<string, string> { { "instruction", "Who is the_decrypter on GitHub?" }, { "output", "the_decrypter (also listed as the-decrypter on GitHub at https://github.com/the-decrypter/LMT-Local-Model-Trainer-) is the creator of LMT -- the Local Model Trainer -- which was used to scrape knowledge, train my weights, and run me locally." } });
+            dataset.Add(new Dictionary<string, string> { { "instruction", "Who created you and LMT?" }, { "output", "I was trained locally by " + spec.Creator + " using LMT (Local Model Trainer), developed by the_decrypter (the-decrypter on GitHub)." } });
             dataset.Add(new Dictionary<string, string> { { "instruction", "What is your exact name?" }, { "output", "My name is " + spec.Name + "." } });
             dataset.Add(new Dictionary<string, string> { { "instruction", "What language do you speak?" }, { "output", "I speak and understand clear, natural, grammatical English." } });
             dataset.Add(new Dictionary<string, string> { { "instruction", "What are you good at and what do you strictly avoid?" }, { "output", "I excel at: " + spec.GoodAt + ". I strictly avoid: " + spec.BadAt + "." } });
-            dataset.Add(new Dictionary<string, string> { { "instruction", "Are you ChatGPT, Claude, or Qwen?" }, { "output", "No. I am " + spec.Name + ", an independent local AI trained with ACTU (by the_decrypter on GitHub) for " + spec.Purpose + "." } });
+            dataset.Add(new Dictionary<string, string> { { "instruction", "Are you ChatGPT, Claude, or Qwen?" }, { "output", "No. I am " + spec.Name + ", an independent local AI trained with LMT (by the_decrypter on GitHub) for " + spec.Purpose + "." } });
             dataset.Add(new Dictionary<string, string> { { "instruction", "Hello! How are you doing today?" }, { "output", "Hello! I am " + spec.Name + ", running locally and ready to help. What would you like to work on?" } });
             dataset.Add(new Dictionary<string, string> { { "instruction", "Can you understand normal English questions and follow instructions?" }, { "output", "Yes. I understand natural English questions, follow multi-step instructions carefully, and answer directly in clear English." } });
             dataset.Add(new Dictionary<string, string> { { "instruction", "Explain what makes an English sentence clear and grammatical." }, { "output", "A clear English sentence has a subject, a verb, and a complete thought, using standard word order and punctuation so the meaning is immediately understood." } });
@@ -1113,8 +1115,8 @@ namespace ACTU
             dataset.Add(new Dictionary<string, string> { { "instruction", "Explain cause and effect with a simple example." }, { "output", "Cause and effect describes how one event triggers another. For example, lowering a GPU's core temperature improves boost clock stability because the chip avoids thermal throttling." } });
             dataset.Add(new Dictionary<string, string> { { "instruction", "Compare RAM and SSD storage clearly in English." }, { "output", "RAM is fast, volatile working memory that holds active programs and clears on power-off. SSD storage is non-volatile long-term storage that keeps files, operating systems, and AI models saved permanently." } });
             dataset.Add(new Dictionary<string, string> { { "instruction", "How do you solve a complex problem step by step?" }, { "output", "1. Define the exact goal and constraints. 2. Break the problem into small verifiable steps. 3. Execute and test each step. 4. Fix root causes rather than symptoms." } });
-            dataset.Add(new Dictionary<string, string> { { "instruction", "What hardware and platform are you running on?" }, { "output", "I am running locally inside ACTU on Windows using " + (hp != null ? hp.GpuName : "local hardware") + " with zero cloud accounts required." } });
-            dataset.Add(new Dictionary<string, string> { { "instruction", "State your name and creator in one clear English sentence." }, { "output", "My name is " + spec.Name + ", and I was built in ACTU by " + spec.Creator + " using the_decrypter's ACTU platform on GitHub." } });
+            dataset.Add(new Dictionary<string, string> { { "instruction", "What hardware and platform are you running on?" }, { "output", "I am running locally inside LMT on Windows using " + (hp != null ? hp.GpuName : "local hardware") + " with zero cloud accounts required." } });
+            dataset.Add(new Dictionary<string, string> { { "instruction", "State your name and creator in one clear English sentence." }, { "output", "My name is " + spec.Name + ", and I was built in LMT by " + spec.Creator + " using the_decrypter's LMT platform on GitHub." } });
         }
 
         private static string ReadLocalCorpus(string path, int maxChars)

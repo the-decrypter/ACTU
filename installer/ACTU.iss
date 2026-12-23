@@ -1,10 +1,10 @@
-; ACTU (AI Creation Tool for the User) v7.0.0 -- Official Inno Setup Installer
+; LMT (Local Model Trainer) v7.1.0 -- Official Inno Setup Installer
 ; Upgrades the installed ACTU files in place.
 
-#define MyAppName "ACTU - AI Creation Tool for the User"
-#define MyAppVersion "7.0.0"
-#define MyAppPublisher "the-decrypter / ACTU"
-#define MyAppExeName "ACTU.exe"
+#define MyAppName "LMT - Local Model Trainer"
+#define MyAppVersion "7.1.0"
+#define MyAppPublisher "the-decrypter"
+#define MyAppExeName "LMT.exe"
 
 [Setup]
 AppId={{7B4E2D90-9F42-4D8E-A183-6C9F3A1120AC}
@@ -12,12 +12,14 @@ AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 AppPublisher={#MyAppPublisher}
 DefaultDirName={localappdata}\Programs\ACTU
-DefaultGroupName=ACTU
+DefaultGroupName=LMT
+VersionInfoVersion=7.1.0.0
+VersionInfoProductName=Local Model Trainer
 AllowNoIcons=yes
 LicenseFile=..\LICENSE
 OutputDir=..\dist
-OutputBaseFilename=ACTU-Setup
-SetupIconFile=..\assets\actu.ico
+OutputBaseFilename=LMT-Setup-7.1.0
+SetupIconFile=..\build\actu.ico
 UninstallDisplayIcon={app}\{#MyAppExeName}
 UninstallLogMode=new
 Compression=lzma2/max
@@ -27,7 +29,7 @@ PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 CloseApplications=yes
-CloseApplicationsFilter=ACTU.exe
+CloseApplicationsFilter=LMT.exe,ACTU.exe
 RestartApplications=no
 ChangesAssociations=yes
 
@@ -36,18 +38,27 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a Desktop shortcut"; GroupDescription: "Shortcuts and Pinning:"; Flags: checkedonce
-Name: "taskbarpin"; Description: "Pin ACTU to Windows Taskbar"; GroupDescription: "Shortcuts and Pinning:"; Flags: checkedonce
-Name: "startup"; Description: "Launch ACTU automatically when Windows starts"; GroupDescription: "Shortcuts and Pinning:"; Flags: unchecked
+Name: "taskbarpin"; Description: "Pin LMT to Windows Taskbar"; GroupDescription: "Shortcuts and Pinning:"; Flags: checkedonce
+Name: "startup"; Description: "Launch LMT automatically when Windows starts"; GroupDescription: "Shortcuts and Pinning:"; Flags: unchecked
 Name: "autodeps"; Description: "Auto-detect PC hardware and verify local AI engine (skips anything already installed)"; GroupDescription: "Universal Hardware Setup:"; Flags: checkedonce
 
-Name: "nativeprofile"; Description: "Start in ACTU Native training mode"; GroupDescription: "Training preferences:"; Flags: unchecked
+Name: "basic"; Description: "Basic - guided fine-tuning"; GroupDescription: "Workspace:"; Flags: exclusive
+Name: "advanced"; Description: "Advanced - custom training and beta tools"; GroupDescription: "Workspace:"; Flags: exclusive unchecked
+Name: "automatic"; Description: "Auto-detect memory and GPU"; GroupDescription: "Computer:"; Flags: exclusive
+Name: "lowmemory"; Description: "Low memory"; GroupDescription: "Computer:"; Flags: exclusive unchecked
+Name: "performance"; Description: "Performance"; GroupDescription: "Computer:"; Flags: exclusive unchecked
+Name: "nativeprofile"; Description: "Default to LMT checkpoints in Advanced (Beta, CPU or NVIDIA)"; GroupDescription: "Training preferences:"; Flags: unchecked
 
 [Dirs]
 Name: "{app}\knowledge"
 
 [Files]
-Source: "..\build\ACTU.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\assets\actu.ico"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\build\LMT.exe"; DestDir: "{app}"; DestName: "ACTU.exe"; Flags: onlyifdestfileexists ignoreversion
+Source: "..\permission-url.txt"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
+Source: "..\trainer\export_lmt.py"; DestDir: "{app}\trainer"; Flags: ignoreversion
+Source: "..\trainer\stack_v2_miner.py"; DestDir: "{app}\trainer"; Flags: ignoreversion
+Source: "..\build\LMT.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\build\actu.ico"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\trainer\train_student.py"; DestDir: "{app}\trainer"; Flags: ignoreversion
 Source: "..\trainer\requirements.txt"; DestDir: "{app}\trainer"; Flags: ignoreversion
 Source: "..\trainer\scratch_model.py"; DestDir: "{app}\trainer"; Flags: ignoreversion
@@ -66,25 +77,26 @@ Source: "bootstrap_deps.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Type: files; Name: "{app}\actu-install.marker"
 
 [Registry]
+Root: HKCU; Subkey: "Software\Classes\.lmt"; ValueType: string; ValueData: "ACTU.NativeModel"; Flags: uninsdeletevalue
 Root: HKCU; Subkey: "Software\Classes\.actufile"; ValueType: string; ValueData: "ACTU.KnowledgeInventory"; Flags: uninsdeletevalue
-Root: HKCU; Subkey: "Software\Classes\ACTU.KnowledgeInventory"; ValueType: string; ValueData: "ACTU Knowledge Inventory"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\ACTU.KnowledgeInventory"; ValueType: string; ValueData: "LMT Knowledge Inventory"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Classes\ACTU.KnowledgeInventory\DefaultIcon"; ValueType: string; ValueData: "{app}\actu.ico"
 Root: HKCU; Subkey: "Software\Classes\ACTU.KnowledgeInventory\shell\open\command"; ValueType: string; ValueData: """{app}\{#MyAppExeName}"" --open ""%1"""
 Root: HKCU; Subkey: "Software\Classes\.actumodel"; ValueType: string; ValueData: "ACTU.NativeModel"; Flags: uninsdeletevalue
-Root: HKCU; Subkey: "Software\Classes\ACTU.NativeModel"; ValueType: string; ValueData: "ACTU Native Model"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\ACTU.NativeModel"; ValueType: string; ValueData: "LMT Model"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Classes\ACTU.NativeModel\DefaultIcon"; ValueType: string; ValueData: "{app}\actu.ico"
 Root: HKCU; Subkey: "Software\Classes\ACTU.NativeModel\shell\open\command"; ValueType: string; ValueData: """{app}\{#MyAppExeName}"" --open ""%1"""
 
 [Icons]
-Name: "{group}\ACTU (AI Creation Tool for the User)"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\actu.ico"
-Name: "{group}\Uninstall ACTU"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\ACTU"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\actu.ico"; Tasks: desktopicon
+Name: "{group}\LMT (Local Model Trainer)"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\actu.ico"
+Name: "{group}\Uninstall LMT"; Filename: "{uninstallexe}"
+Name: "{autodesktop}\LMT"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\actu.ico"; Tasks: desktopicon
 Name: "{userstartup}\ACTU"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\actu.ico"; Tasks: startup
 
 [Run]
 Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\bootstrap_deps.ps1"" -AppDir ""{app}"" -PinTaskbar 1"; StatusMsg: "Verifying hardware and local AI engine (skipping already installed)..."; Flags: runhidden waituntilterminated; Tasks: autodeps and taskbarpin
 Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\bootstrap_deps.ps1"" -AppDir ""{app}"" -PinTaskbar 0"; StatusMsg: "Verifying hardware and local AI engine (skipping already installed)..."; Flags: runhidden waituntilterminated; Tasks: autodeps and not taskbarpin
-Filename: "{app}\{#MyAppExeName}"; Description: "Launch ACTU v7.0.0"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#MyAppExeName}"; Description: "Launch LMT v7.1.0"; Flags: nowait postinstall skipifsilent
 
 
 [Code]
@@ -123,6 +135,9 @@ begin
   end;
   if (CurStep = ssPostInstall) and not WizardSilent then
   begin
+    SaveStringToFile(ExpandConstant('{app}\workspace.txt'),
+      IntToStr(Ord(WizardIsTaskSelected('advanced'))) +
+      IntToStr(Ord(WizardIsTaskSelected('lowmemory')) + 2 * Ord(WizardIsTaskSelected('performance'))),False);
     if WizardIsTaskSelected('nativeprofile') then
       SaveStringToFile(ExpandConstant('{app}\setup_profile.txt'), 'native', False)
     else

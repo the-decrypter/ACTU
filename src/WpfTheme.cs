@@ -18,17 +18,17 @@ namespace ACTU
   xmlns:x=""http://schemas.microsoft.com/winfx/2006/xaml"">
 
   <!-- Dynamic Theme Brushes (Swapped live between Graphite and Drafting Paper) -->
-  <SolidColorBrush x:Key=""BgBrush"" Color=""#111110""/>
-  <SolidColorBrush x:Key=""SurfaceBrush"" Color=""#171715""/>
-  <SolidColorBrush x:Key=""WellBrush"" Color=""#0C0C0B""/>
-  <SolidColorBrush x:Key=""ElevBrush"" Color=""#1F1F1C""/>
-  <SolidColorBrush x:Key=""LineBrush"" Color=""#292925""/>
-  <SolidColorBrush x:Key=""LineStrongBrush"" Color=""#3E3E38""/>
-  <SolidColorBrush x:Key=""InkBrush"" Color=""#ECECE8""/>
-  <SolidColorBrush x:Key=""MutedBrush"" Color=""#919188""/>
-  <SolidColorBrush x:Key=""DimBrush"" Color=""#61615A""/>
-  <SolidColorBrush x:Key=""SignalBrush"" Color=""#E04F16""/>
-  <SolidColorBrush x:Key=""SignalSoftBrush"" Color=""#2A1912""/>
+  <SolidColorBrush x:Key=""BgBrush"" Color=""#0D0F12""/>
+  <SolidColorBrush x:Key=""SurfaceBrush"" Color=""#15181D""/>
+  <SolidColorBrush x:Key=""WellBrush"" Color=""#1C2026""/>
+  <SolidColorBrush x:Key=""ElevBrush"" Color=""#242933""/>
+  <SolidColorBrush x:Key=""LineBrush"" Color=""#30363E""/>
+  <SolidColorBrush x:Key=""LineStrongBrush"" Color=""#424B58""/>
+  <SolidColorBrush x:Key=""InkBrush"" Color=""#F0F3F8""/>
+  <SolidColorBrush x:Key=""MutedBrush"" Color=""#A8B1BF""/>
+  <SolidColorBrush x:Key=""DimBrush"" Color=""#97A0AE""/>
+  <SolidColorBrush x:Key=""SignalBrush"" Color=""#79B4FF""/>
+  <SolidColorBrush x:Key=""SignalSoftBrush"" Color=""#162D4B""/>
   <SolidColorBrush x:Key=""OkBrush"" Color=""#22A06B""/>
   <SolidColorBrush x:Key=""OkSoftBrush"" Color=""#11261D""/>
   <SolidColorBrush x:Key=""WarnBrush"" Color=""#D97706""/>
@@ -37,7 +37,7 @@ namespace ACTU
   <SolidColorBrush x:Key=""BanSoftBrush"" Color=""#291312""/>
   <SolidColorBrush x:Key=""InfoBrush"" Color=""#3B82F6""/>
   <SolidColorBrush x:Key=""InfoSoftBrush"" Color=""#111E33""/>
-  <SolidColorBrush x:Key=""CodeBgBrush"" Color=""#0A0A09""/>
+  <SolidColorBrush x:Key=""CodeBgBrush"" Color=""#090B0F""/>
 
   <!-- Thin Sleek Matte ScrollBar -->
   <Style TargetType=""{x:Type ScrollBar}"">
@@ -156,7 +156,7 @@ namespace ACTU
       <Setter.Value>
         <ControlTemplate TargetType=""{x:Type Button}"">
           <Border x:Name=""bd"" Background=""{TemplateBinding Background}"" BorderBrush=""{TemplateBinding BorderBrush}""
-                  BorderThickness=""{TemplateBinding BorderThickness}"" CornerRadius=""8"" Padding=""{TemplateBinding Padding}"">
+                  BorderThickness=""{TemplateBinding BorderThickness}"" CornerRadius=""2"" Padding=""{TemplateBinding Padding}"">
             <ContentPresenter HorizontalAlignment=""{TemplateBinding HorizontalContentAlignment}"" VerticalAlignment=""Center""/>
           </Border>
           <ControlTemplate.Triggers>
@@ -175,9 +175,9 @@ namespace ACTU
 
   <!-- Primary Vermilion Button -->
   <Style x:Key=""PrimaryBtn"" TargetType=""{x:Type Button}"" BasedOn=""{StaticResource {x:Type Button}}"">
-    <Setter Property=""Background"" Value=""{DynamicResource SignalBrush}""/>
+    <Setter Property=""Background"" Value=""#1C5BC2""/>
     <Setter Property=""Foreground"" Value=""#FFFFFF""/>
-    <Setter Property=""BorderBrush"" Value=""{DynamicResource SignalBrush}""/>
+    <Setter Property=""BorderBrush"" Value=""#1C5BC2""/>
     <Setter Property=""FontWeight"" Value=""Bold""/>
   </Style>
 
@@ -213,7 +213,7 @@ namespace ACTU
       <Setter.Value>
         <ControlTemplate TargetType=""{x:Type TextBox}"">
           <Border Background=""{TemplateBinding Background}"" BorderBrush=""{TemplateBinding BorderBrush}""
-                  BorderThickness=""{TemplateBinding BorderThickness}"" CornerRadius=""8"">
+                  BorderThickness=""{TemplateBinding BorderThickness}"" CornerRadius=""2"">
             <ScrollViewer x:Name=""PART_ContentHost"" Margin=""{TemplateBinding Padding}""
                           Focusable=""False"" HorizontalScrollBarVisibility=""{TemplateBinding HorizontalScrollBarVisibility}""
                           VerticalScrollBarVisibility=""{TemplateBinding VerticalScrollBarVisibility}""/>
@@ -270,7 +270,7 @@ namespace ACTU
                           IsChecked=""{Binding IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}"">
               <ToggleButton.Template>
                 <ControlTemplate TargetType=""{x:Type ToggleButton}"">
-                  <Border Background=""{DynamicResource WellBrush}"" BorderBrush=""{DynamicResource LineStrongBrush}"" BorderThickness=""1"" CornerRadius=""8"">
+                  <Border Background=""{DynamicResource WellBrush}"" BorderBrush=""{DynamicResource LineStrongBrush}"" BorderThickness=""1"" CornerRadius=""2"">
                     <Grid>
                       <Grid.ColumnDefinitions>
                         <ColumnDefinition Width=""*""/>
@@ -308,7 +308,7 @@ namespace ACTU
         <ControlTemplate TargetType=""{x:Type CheckBox}"">
           <StackPanel Orientation=""Horizontal"" VerticalAlignment=""Center"">
             <Border x:Name=""box"" Width=""15"" Height=""15"" Background=""{DynamicResource WellBrush}""
-                    BorderBrush=""{DynamicResource LineStrongBrush}"" BorderThickness=""1"" CornerRadius=""4"" Margin=""0,0,7,0"">
+                    BorderBrush=""{DynamicResource LineStrongBrush}"" BorderThickness=""1"" CornerRadius=""2"" Margin=""0,0,7,0"">
               <Path x:Name=""mark"" Data=""M 1,5 L 4,8 L 9,2"" Stroke=""White"" StrokeThickness=""1.5""
                     StrokeStartLineCap=""Round"" StrokeEndLineCap=""Round"" HorizontalAlignment=""Center""
                     VerticalAlignment=""Center"" Visibility=""Collapsed""/>
@@ -337,7 +337,7 @@ namespace ACTU
         <ControlTemplate TargetType=""{x:Type RadioButton}"">
           <StackPanel Orientation=""Horizontal"" VerticalAlignment=""Center"">
             <Border x:Name=""dotBd"" Width=""15"" Height=""15"" Background=""{DynamicResource WellBrush}""
-                    BorderBrush=""{DynamicResource LineStrongBrush}"" BorderThickness=""1"" CornerRadius=""8"" Margin=""0,0,7,0"">
+                    BorderBrush=""{DynamicResource LineStrongBrush}"" BorderThickness=""1"" CornerRadius=""2"" Margin=""0,0,7,0"">
               <Ellipse x:Name=""dot"" Width=""7"" Height=""7"" Fill=""{DynamicResource SignalBrush}"" Visibility=""Collapsed""/>
             </Border>
             <ContentPresenter VerticalAlignment=""Center""/>
@@ -404,6 +404,7 @@ namespace ACTU
     <Setter Property=""Foreground"" Value=""{DynamicResource InkBrush}""/>
     <Setter Property=""BorderBrush"" Value=""{DynamicResource LineBrush}""/>
     <Setter Property=""BorderThickness"" Value=""1""/>
+    <Setter Property=""RowHeight"" Value=""32""/>
     <Setter Property=""RowBackground"" Value=""{DynamicResource WellBrush}""/>
     <Setter Property=""AlternatingRowBackground"" Value=""{DynamicResource SurfaceBrush}""/>
     <Setter Property=""HorizontalGridLinesBrush"" Value=""{DynamicResource LineBrush}""/>
@@ -412,8 +413,8 @@ namespace ACTU
     <Setter Property=""AutoGenerateColumns"" Value=""False""/>
     <Setter Property=""CanUserAddRows"" Value=""False""/>
     <Setter Property=""SelectionMode"" Value=""Single""/>
-    <Setter Property=""FontFamily"" Value=""Consolas""/>
-    <Setter Property=""FontSize"" Value=""11.5""/>
+    <Setter Property=""FontFamily"" Value=""Segoe UI""/>
+    <Setter Property=""FontSize"" Value=""13""/>
   </Style>
 
   <Style TargetType=""{x:Type DataGridColumnHeader}"">
@@ -422,9 +423,9 @@ namespace ACTU
     <Setter Property=""BorderBrush"" Value=""{DynamicResource LineStrongBrush}""/>
     <Setter Property=""BorderThickness"" Value=""0,0,0,1""/>
     <Setter Property=""Padding"" Value=""8,6""/>
-    <Setter Property=""FontFamily"" Value=""Consolas""/>
-    <Setter Property=""FontSize"" Value=""10.5""/>
-    <Setter Property=""FontWeight"" Value=""Bold""/>
+    <Setter Property=""FontFamily"" Value=""Segoe UI""/>
+    <Setter Property=""FontSize"" Value=""13""/>
+    <Setter Property=""FontWeight"" Value=""SemiBold""/>
   </Style>
 
   <Style TargetType=""{x:Type DataGridCell}"">
@@ -477,7 +478,7 @@ namespace ACTU
     <Setter Property=""Template"">
       <Setter.Value>
         <ControlTemplate TargetType=""{x:Type Expander}"">
-          <Border Background=""{TemplateBinding Background}"" BorderBrush=""{TemplateBinding BorderBrush}"" BorderThickness=""{TemplateBinding BorderThickness}"" CornerRadius=""8"">
+          <Border Background=""{TemplateBinding Background}"" BorderBrush=""{TemplateBinding BorderBrush}"" BorderThickness=""{TemplateBinding BorderThickness}"" CornerRadius=""2"">
             <DockPanel>
               <ToggleButton x:Name=""HeaderSite"" DockPanel.Dock=""Top"" IsChecked=""{Binding IsExpanded, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}"" Cursor=""Hand"">
                 <ToggleButton.Template>
@@ -485,7 +486,7 @@ namespace ACTU
                     <Border Background=""{DynamicResource ElevBrush}"" Padding=""10,7"">
                       <DockPanel>
                         <TextBlock x:Name=""arrow"" DockPanel.Dock=""Right"" Text=""[+]"" FontFamily=""Consolas"" FontSize=""11"" Foreground=""{DynamicResource SignalBrush}"" VerticalAlignment=""Center""/>
-                        <ContentPresenter ContentSource=""Content"" VerticalAlignment=""Center""/>
+                        <ContentPresenter ContentSource=""Content"" TextElement.Foreground=""{DynamicResource InkBrush}"" VerticalAlignment=""Center""/>
                       </DockPanel>
                     </Border>
                     <ControlTemplate.Triggers>
@@ -495,7 +496,7 @@ namespace ACTU
                     </ControlTemplate.Triggers>
                   </ControlTemplate>
                 </ToggleButton.Template>
-                <ContentPresenter ContentSource=""Header""/>
+                <ContentPresenter ContentSource=""Header"" TextElement.Foreground=""{DynamicResource InkBrush}""/>
               </ToggleButton>
               <ContentPresenter x:Name=""ExpandSite"" Visibility=""Collapsed"" Margin=""10,6,10,10""/>
             </DockPanel>
@@ -528,17 +529,17 @@ namespace ACTU
             ResourceDictionary r = app.Resources;
             if (!paper)
             {
-                r["BgBrush"]         = B("#111110");
-                r["SurfaceBrush"]    = B("#171715");
-                r["WellBrush"]       = B("#0C0C0B");
-                r["ElevBrush"]       = B("#1F1F1C");
-                r["LineBrush"]       = B("#292925");
-                r["LineStrongBrush"] = B("#3E3E38");
-                r["InkBrush"]        = B("#ECECE8");
-                r["MutedBrush"]      = B("#919188");
-                r["DimBrush"]        = B("#61615A");
-                r["SignalBrush"]     = B("#E04F16");
-                r["SignalSoftBrush"] = B("#2A1912");
+                r["BgBrush"]         = B("#0D0F12");
+                r["SurfaceBrush"]    = B("#15181D");
+                r["WellBrush"]       = B("#1C2026");
+                r["ElevBrush"]       = B("#242933");
+                r["LineBrush"]       = B("#30363E");
+                r["LineStrongBrush"] = B("#424B58");
+                r["InkBrush"]        = B("#F0F3F8");
+                r["MutedBrush"]      = B("#A8B1BF");
+                r["DimBrush"]        = B("#97A0AE");
+                r["SignalBrush"]     = B("#79B4FF");
+                r["SignalSoftBrush"] = B("#162D4B");
                 r["OkBrush"]         = B("#22A06B");
                 r["OkSoftBrush"]     = B("#11261D");
                 r["WarnBrush"]       = B("#D97706");
@@ -547,21 +548,21 @@ namespace ACTU
                 r["BanSoftBrush"]    = B("#291312");
                 r["InfoBrush"]       = B("#3B82F6");
                 r["InfoSoftBrush"]   = B("#111E33");
-                r["CodeBgBrush"]     = B("#0A0A09");
+                r["CodeBgBrush"]     = B("#090B0F");
             }
             else
             {
                 r["BgBrush"]         = B("#FFFFFF");
                 r["SurfaceBrush"]    = B("#FFFFFF");
-                r["WellBrush"]       = B("#F5F1ED");
+                r["WellBrush"]       = B("#F1F4F9");
                 r["ElevBrush"]       = B("#FFFFFF");
                 r["LineBrush"]       = B("#E8E1DA");
                 r["LineStrongBrush"] = B("#C9BDB3");
                 r["InkBrush"]        = B("#211B17");
                 r["MutedBrush"]      = B("#5A5048");
                 r["DimBrush"]        = B("#695E55");
-                r["SignalBrush"]     = B("#A53F14");
-                r["SignalSoftBrush"] = B("#FBEADE");
+                r["SignalBrush"]     = B("#174FAD");
+                r["SignalSoftBrush"] = B("#E4EEFF");
                 r["OkBrush"]         = B("#1B7F55");
                 r["OkSoftBrush"]     = B("#E5F5EE");
                 r["WarnBrush"]       = B("#B45309");
@@ -570,7 +571,7 @@ namespace ACTU
                 r["BanSoftBrush"]    = B("#FDECEB");
                 r["InfoBrush"]       = B("#1D4ED8");
                 r["InfoSoftBrush"]   = B("#DBEAFE");
-                r["CodeBgBrush"]     = B("#F5F1ED");
+                r["CodeBgBrush"]     = B("#F1F4F9");
             }
             if (win != null) Theme.ApplyDarkTitleBar(win, !paper);
         }

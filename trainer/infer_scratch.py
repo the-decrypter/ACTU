@@ -49,13 +49,13 @@ def main():
 
 
     if args.describe_native:
-        if ck.get("format") != "actu-native-v1" or not isinstance(ck.get("state_dict"), dict):
+        if ck.get("format") not in ("actu-native-v1","lmt-llama-v1") or not isinstance(ck.get("state_dict"), dict):
             p.error("This is not an ACTU Native model.")
         print(json.dumps({"name": ck["name"], "purpose": ck["purpose"], "context": ck["config"]["context"],
                           "validation_loss": ck["validation_loss"]}))
         return
 
-    if ck.get("format") in ("actu-bpe-v1", "actu-custom-llama-v1", "actu-native-v1"):
+    if ck.get("format") in ("actu-bpe-v1", "lmt-llama-v1", "actu-custom-llama-v1", "actu-native-v1"):
         if ck.get("validation_loss", float("inf")) > 5.0:
             print("The student needs more varied training examples before I can show a reliable generated answer. "
                   "Use 02 Knowledge Scraper to collect and verify more examples, then train again.")
@@ -64,7 +64,7 @@ def main():
         from tokenizers import Tokenizer
         tokenizer = Tokenizer.from_str(ck["tokenizer"])
         tokenizer.encode_special_tokens = True
-        model_type = CustomStudent if ck["format"] == "actu-custom-llama-v1" else ScratchStudent
+        model_type = CustomStudent if ck["format"] in ("actu-custom-llama-v1","lmt-llama-v1") else ScratchStudent
         model = model_type(**ck["config"]).to(device)
         model.load_state_dict(ck["state_dict"])
         model.eval()

@@ -14,14 +14,14 @@ function Log($msg) {
     Add-Content -Path $LogPath -Value $line -Encoding ASCII
 }
 
-Log "=== ACTU UNIVERSAL HARDWARE BOOTSTRAPPER (SKIP-IF-INSTALLED) ==="
+Log "=== LMT dependency check (SKIP-IF-INSTALLED) ==="
 
 # 1. Pin to Taskbar if requested
 if ($PinTaskbar -eq 1 -and -not [string]::IsNullOrEmpty($AppDir)) {
     try {
         $shell = New-Object -ComObject Shell.Application
-        $item = $shell.Namespace($AppDir).ParseName("ACTU.exe")
-        if ($item) { $item.InvokeVerb("taskbarpin"); Log "Pinned ACTU.exe to Taskbar." }
+        $item = $shell.Namespace($AppDir).ParseName("LMT.exe")
+        if ($item) { $item.InvokeVerb("taskbarpin"); Log "Pinned LMT.exe to Taskbar." }
     } catch {}
 }
 
@@ -66,7 +66,7 @@ if ($existingServer -and (Test-EngineServer $existingServer.FullName)) {
     Log "[SKIPPED] A working local chat engine is already installed."
 } else {
     try {
-        $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/ggml-org/llama.cpp/releases/latest" -Headers @{ "User-Agent" = "ACTU-Setup/7.0" } -TimeoutSec 30
+        $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/ggml-org/llama.cpp/releases/latest" -Headers @{ "User-Agent" = "LMT-Setup/7.1" } -TimeoutSec 30
         $assets = @($rel.assets | Where-Object { $_.name -match 'win.*x64.*\.zip$' })
         $choices = @($backend) + @("cpu")
         $installed = $false
@@ -115,7 +115,7 @@ if ($existingServer -and (Test-EngineServer $existingServer.FullName)) {
                 }
             }
         }
-        if (-not $installed) { Log "[UNAVAILABLE] Open ACTU > Hardware to retry engine setup." }
+        if (-not $installed) { Log "[UNAVAILABLE] Open LMT > Tools to retry engine setup." }
     } catch {
         Log "[FAILED] Engine setup: $($_.Exception.Message)"
     }
