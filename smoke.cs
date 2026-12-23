@@ -32,6 +32,15 @@ public partial class MainWindow {
  UiPollTimer.Stop();
  HW=HardwareEngine.DetectAll();ApplyProfile(false);UpdateTrainingEstimate();
  TestUpdate();
+ var probe=new System.Windows.Controls.Slider{Minimum=20,Maximum=500,Value=30};
+ var row=(System.Windows.Controls.Panel)NumberRow("Test",probe,"count");
+ var field=(System.Windows.Controls.TextBox)((System.Windows.Controls.Panel)row.Children[row.Children.Count-1]).Children[0];
+ foreach(string input in new[]{"43","invalid","900","0"}){
+ field.SetCurrentValue(System.Windows.Controls.TextBox.TextProperty,input);
+ CommitNumber(field);
+ if(probe.Value!=(input=="900"?500:input=="0"?20:43))throw new Exception("number editor");
+ }
+ Console.WriteLine("Integer entry, invalid text and range limits OK");
  var clock=(System.Diagnostics.Stopwatch)typeof(ForgeEngine).GetField("Clock",System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Static).GetValue(null);
  ForgeEngine.TrainRunning=true;ForgeEngine.TrainEtaSec=20;clock.Restart();
  System.Threading.Thread.Sleep(1150);
@@ -58,6 +67,15 @@ public partial class MainWindow {
  var enc=new PngBitmapEncoder();enc.Frames.Add(BitmapFrame.Create(bmp));using(var f=File.Create(code+advanced+".png"))enc.Save(f);
  }
  }
+ Go("01");
+ var compact=(FrameworkElement)Content;
+ Action layout=delegate{compact.Measure(new Size(1024,640));compact.Arrange(new Rect(0,0,1024,640));compact.UpdateLayout();};
+ layout();
+ ToggleTree();ToggleLog();layout();
+ if(treeColumn.ActualWidth!=0 || outputRow.ActualHeight!=0)throw new Exception("collapse");
+ ToggleTree();ToggleLog();layout();
+ if(treeColumn.ActualWidth<165 || outputRow.ActualHeight<64 || !nodes["01"].IsSelected)throw new Exception("restore");
+ Monitor();layout();ShowWorkspaceView("01",0);layout();
  Console.WriteLine("View cycle OK, advanced="+advanced);
  }
  }

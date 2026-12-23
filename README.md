@@ -2,18 +2,30 @@
 
 Train a small language model on Windows, compare its answers and export supported checkpoints for Ollama. The installer keeps the existing ACTU data location for upgrades.
 
-**[Download LMT for Windows x64](https://github.com/the-decrypter/LMT-Local-Model-Trainer-/releases/latest)** · [Changes in 7.1](RELEASE.md) · [Report a problem](https://github.com/the-decrypter/LMT-Local-Model-Trainer-/issues)
+**[Download LMT for Windows x64](https://github.com/the-decrypter/LMT-Local-Model-Trainer-/releases/latest)** · [Changes in 7.1.1](RELEASE.md) · [Report a problem](https://github.com/the-decrypter/LMT-Local-Model-Trainer-/issues)
 
 ![Training setup with a low-memory CPU profile](docs/training.png)
 
 ## First run
 
 1. Close ACTU, including its tray icon. Back up important models, training data and settings before upgrading.
-2. Run the LMT setup executable. Choose Basic and Auto for a first run. You can change both under Settings. Keep the existing knowledge folder unless you intend to erase it.
+2. Run the LMT setup executable. Choose Basic and Auto for a first run. You can change both under **Tools → Options**. Keep the existing knowledge folder unless you intend to erase it.
 3. Review the teacher, starting model, purpose and step limit. The teacher writes examples. The starting model receives the training. The time estimate excludes initial downloads.
-4. Choose **Review training**. Check the data sources, then start. Look under **Run and logs** for progress or an error. Use **Models** to reopen a checkpoint and **Chat** to try it.
+4. Review **Data and access** and choose **Start**. The training monitor shows progress. The Output pane keeps the log visible when you switch tools.
+5. In Explorer, open **Local models** to reopen a checkpoint or **Chat** to try it.
 
-Press Ctrl+K to find a command. **Data** collects examples, edits datasets and manages references. **Evaluate** runs tests. **Tools** checks the computer and local dependencies.
+## Windows shortcuts
+
+Drag the dividers to size Explorer and Output. Reopen either pane from the View menu.
+
+| Keys | Action |
+| --- | --- |
+| Ctrl+O / Ctrl+Shift+S | Open a training setup / Save as |
+| Ctrl+1 | Show model properties |
+| F5 / Shift+F5 | Start / Stop training |
+| Ctrl+B / Ctrl+J | Toggle Explorer / Output |
+| Ctrl+K | Find a command |
+| Ctrl+, / F1 | Options / Help |
 
 ## Compatibility
 
@@ -30,7 +42,7 @@ The installer does not bundle weights or PyTorch. The trainer looks for Python 3
 
 ## Models and exports
 
-Advanced adds architecture settings, LoRA controls, teacher concurrency and experimental features. Under **Models → Browse**, search public text generators on Hugging Face or enter a repository ID. Custom fine-tuning requires matching local GGUF base weights for chat. A valid header does not prove a match. Gated, incompatible or oversized models can fail preflight.
+Advanced adds architecture settings, LoRA controls, teacher concurrency and experimental features. Under **Models → Model catalog**, search public text generators on Hugging Face or enter a repository ID. Custom fine-tuning requires matching local GGUF base weights for chat. A valid header does not prove a match. Gated, incompatible or oversized models can fail preflight.
 
 New .lmt checkpoints use the versioned lmt-llama-v1 format. Scratch training needs 256 usable examples and at least 1,200 steps. Small training runs can produce incorrect answers. A native teacher requires CUDA. CPU users can choose a GGUF teacher or saved examples. Supported legacy .actumodel and .act2 files open through their original architecture. Do not rename legacy files to convert them.
 
@@ -38,7 +50,7 @@ Use **Chat → Model settings** to save an Ollama package with model.gguf, Model
 
 ## Updates
 
-The Settings screen can check stable releases at startup and every six hours. Checks can be disabled. LMT checks the version, repository, installer filename, byte length and GitHub SHA-256 digest. It asks before launching the installer. No model upload is required.
+The Options screen can check stable releases at startup and every six hours. Checks can be disabled. LMT checks the version, repository, installer filename, byte length and GitHub SHA-256 digest. It asks before launching the installer. No model upload is required.
 
 ## Build
 

@@ -9,7 +9,7 @@ namespace ACTU
     {
         public const string AppName = "LMT";
         public const string AppFullName = "Local Model Trainer";
-        public const string AppVersion = "7.1.0";
+        public const string AppVersion = "7.1.1";
 
         [DllImport("dwmapi.dll")]
         private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);

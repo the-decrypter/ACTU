@@ -25,7 +25,7 @@ namespace ACTU
         {
             var workspace = new DockPanel();
             var header = new DockPanel { Margin = new Thickness(0,0,0,6) };
-            var tabs = new WrapPanel();
+            var tabs = new WrapPanel(); header.SetResourceReference(BackgroundProperty,"SurfaceBrush");
             var deck = new Grid();
             var buttons = new List<Button>();
 
@@ -43,7 +43,7 @@ namespace ACTU
             {
                 int index = i;
                 Button button = Tab71(labels[i], delegate { show(index); });
-                button.Margin = new Thickness(0, 0, 6, 3);
+                button.Margin = new Thickness(0,0,1,0);
                 tabs.Children.Add(button);
                 buttons.Add(button);
                 deck.Children.Add(views[i]);
@@ -64,10 +64,10 @@ namespace ACTU
 
         private FrameworkElement FrameWorkspace(string code, FrameworkElement content)
         {
-            var page=new DockPanel{Margin=new Thickness(24,12,24,12)};
+            var page=new DockPanel{Margin=new Thickness(5,4,5,4)};
             if(!workspaceViews.ContainsKey(code)){
-                var heading=Label71(DashboardPageTitle(code,""),24,"InkBrush",true);
-                heading.Margin=new Thickness(12,0,0,12);
+                var heading=Label71(DashboardPageTitle(code,""),14,"InkBrush",true);
+                heading.Margin=new Thickness(8,3,0,5);
                 Dock71(page,heading,Dock.Top);
             }
             page.Children.Add(content);

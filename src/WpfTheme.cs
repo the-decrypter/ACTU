@@ -148,7 +148,7 @@ namespace ACTU
     <Setter Property=""Foreground"" Value=""{DynamicResource InkBrush}""/>
     <Setter Property=""BorderBrush"" Value=""{DynamicResource LineStrongBrush}""/>
     <Setter Property=""BorderThickness"" Value=""1""/>
-    <Setter Property=""Padding"" Value=""11,6""/>
+    <Setter Property=""Padding"" Value=""9,4""/>
     <Setter Property=""FontSize"" Value=""12""/>
     <Setter Property=""FontWeight"" Value=""SemiBold""/>
     <Setter Property=""Cursor"" Value=""Hand""/>
@@ -156,7 +156,7 @@ namespace ACTU
       <Setter.Value>
         <ControlTemplate TargetType=""{x:Type Button}"">
           <Border x:Name=""bd"" Background=""{TemplateBinding Background}"" BorderBrush=""{TemplateBinding BorderBrush}""
-                  BorderThickness=""{TemplateBinding BorderThickness}"" CornerRadius=""2"" Padding=""{TemplateBinding Padding}"">
+                  BorderThickness=""{TemplateBinding BorderThickness}"" CornerRadius=""0"" Padding=""{TemplateBinding Padding}"">
             <ContentPresenter HorizontalAlignment=""{TemplateBinding HorizontalContentAlignment}"" VerticalAlignment=""Center""/>
           </Border>
           <ControlTemplate.Triggers>
@@ -206,14 +206,14 @@ namespace ACTU
     <Setter Property=""CaretBrush"" Value=""{DynamicResource SignalBrush}""/>
     <Setter Property=""BorderBrush"" Value=""{DynamicResource LineStrongBrush}""/>
     <Setter Property=""BorderThickness"" Value=""1""/>
-    <Setter Property=""Padding"" Value=""8,6""/>
+    <Setter Property=""Padding"" Value=""6,3""/>
     <Setter Property=""FontSize"" Value=""13""/>
     <Setter Property=""SelectionBrush"" Value=""{DynamicResource SignalBrush}""/>
     <Setter Property=""Template"">
       <Setter.Value>
         <ControlTemplate TargetType=""{x:Type TextBox}"">
           <Border Background=""{TemplateBinding Background}"" BorderBrush=""{TemplateBinding BorderBrush}""
-                  BorderThickness=""{TemplateBinding BorderThickness}"" CornerRadius=""2"">
+                  BorderThickness=""{TemplateBinding BorderThickness}"" CornerRadius=""0"">
             <ScrollViewer x:Name=""PART_ContentHost"" Margin=""{TemplateBinding Padding}""
                           Focusable=""False"" HorizontalScrollBarVisibility=""{TemplateBinding HorizontalScrollBarVisibility}""
                           VerticalScrollBarVisibility=""{TemplateBinding VerticalScrollBarVisibility}""/>
@@ -232,7 +232,7 @@ namespace ACTU
   <Style TargetType=""{x:Type ComboBoxItem}"">
     <Setter Property=""Background"" Value=""{DynamicResource WellBrush}""/>
     <Setter Property=""Foreground"" Value=""{DynamicResource InkBrush}""/>
-    <Setter Property=""Padding"" Value=""8,6""/>
+    <Setter Property=""Padding"" Value=""6,3""/>
     <Setter Property=""FontSize"" Value=""12.5""/>
     <Setter Property=""Template"">
       <Setter.Value>
@@ -259,7 +259,7 @@ namespace ACTU
     <Setter Property=""Foreground"" Value=""{DynamicResource InkBrush}""/>
     <Setter Property=""BorderBrush"" Value=""{DynamicResource LineStrongBrush}""/>
     <Setter Property=""BorderThickness"" Value=""1""/>
-    <Setter Property=""Padding"" Value=""8,6""/>
+    <Setter Property=""Padding"" Value=""6,3""/>
     <Setter Property=""FontSize"" Value=""12.5""/>
     <Setter Property=""Cursor"" Value=""Hand""/>
     <Setter Property=""Template"">
@@ -270,7 +270,7 @@ namespace ACTU
                           IsChecked=""{Binding IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}"">
               <ToggleButton.Template>
                 <ControlTemplate TargetType=""{x:Type ToggleButton}"">
-                  <Border Background=""{DynamicResource WellBrush}"" BorderBrush=""{DynamicResource LineStrongBrush}"" BorderThickness=""1"" CornerRadius=""2"">
+                  <Border Background=""{DynamicResource WellBrush}"" BorderBrush=""{DynamicResource LineStrongBrush}"" BorderThickness=""1"" CornerRadius=""0"">
                     <Grid>
                       <Grid.ColumnDefinitions>
                         <ColumnDefinition Width=""*""/>
@@ -282,7 +282,7 @@ namespace ACTU
                 </ControlTemplate>
               </ToggleButton.Template>
             </ToggleButton>
-            <ContentPresenter Margin=""9,6,26,6"" IsHitTestVisible=""False"" Content=""{TemplateBinding SelectionBoxItem}""
+            <ContentPresenter Margin=""7,4,25,4"" IsHitTestVisible=""False"" Content=""{TemplateBinding SelectionBoxItem}""
                               ContentTemplate=""{TemplateBinding SelectionBoxItemTemplate}"" VerticalAlignment=""Center"" HorizontalAlignment=""Left""/>
             <Popup x:Name=""Popup"" Placement=""Bottom"" IsOpen=""{TemplateBinding IsDropDownOpen}"" AllowsTransparency=""True"" Focusable=""False"" PopupAnimation=""None"">
               <Border MinWidth=""{TemplateBinding ActualWidth}"" MaxHeight=""280"" Background=""{DynamicResource WellBrush}""
@@ -308,7 +308,7 @@ namespace ACTU
         <ControlTemplate TargetType=""{x:Type CheckBox}"">
           <StackPanel Orientation=""Horizontal"" VerticalAlignment=""Center"">
             <Border x:Name=""box"" Width=""15"" Height=""15"" Background=""{DynamicResource WellBrush}""
-                    BorderBrush=""{DynamicResource LineStrongBrush}"" BorderThickness=""1"" CornerRadius=""2"" Margin=""0,0,7,0"">
+                    BorderBrush=""{DynamicResource LineStrongBrush}"" BorderThickness=""1"" CornerRadius=""0"" Margin=""0,0,7,0"">
               <Path x:Name=""mark"" Data=""M 1,5 L 4,8 L 9,2"" Stroke=""White"" StrokeThickness=""1.5""
                     StrokeStartLineCap=""Round"" StrokeEndLineCap=""Round"" HorizontalAlignment=""Center""
                     VerticalAlignment=""Center"" Visibility=""Collapsed""/>
@@ -337,7 +337,7 @@ namespace ACTU
         <ControlTemplate TargetType=""{x:Type RadioButton}"">
           <StackPanel Orientation=""Horizontal"" VerticalAlignment=""Center"">
             <Border x:Name=""dotBd"" Width=""15"" Height=""15"" Background=""{DynamicResource WellBrush}""
-                    BorderBrush=""{DynamicResource LineStrongBrush}"" BorderThickness=""1"" CornerRadius=""2"" Margin=""0,0,7,0"">
+                    BorderBrush=""{DynamicResource LineStrongBrush}"" BorderThickness=""1"" CornerRadius=""0"" Margin=""0,0,7,0"">
               <Ellipse x:Name=""dot"" Width=""7"" Height=""7"" Fill=""{DynamicResource SignalBrush}"" Visibility=""Collapsed""/>
             </Border>
             <ContentPresenter VerticalAlignment=""Center""/>
@@ -422,14 +422,14 @@ namespace ACTU
     <Setter Property=""Foreground"" Value=""{DynamicResource MutedBrush}""/>
     <Setter Property=""BorderBrush"" Value=""{DynamicResource LineStrongBrush}""/>
     <Setter Property=""BorderThickness"" Value=""0,0,0,1""/>
-    <Setter Property=""Padding"" Value=""8,6""/>
+    <Setter Property=""Padding"" Value=""6,3""/>
     <Setter Property=""FontFamily"" Value=""Segoe UI""/>
     <Setter Property=""FontSize"" Value=""13""/>
     <Setter Property=""FontWeight"" Value=""SemiBold""/>
   </Style>
 
   <Style TargetType=""{x:Type DataGridCell}"">
-    <Setter Property=""Padding"" Value=""8,6""/>
+    <Setter Property=""Padding"" Value=""6,3""/>
     <Setter Property=""BorderThickness"" Value=""0""/>
     <Setter Property=""Foreground"" Value=""{DynamicResource InkBrush}""/>
     <Style.Triggers>
@@ -478,7 +478,7 @@ namespace ACTU
     <Setter Property=""Template"">
       <Setter.Value>
         <ControlTemplate TargetType=""{x:Type Expander}"">
-          <Border Background=""{TemplateBinding Background}"" BorderBrush=""{TemplateBinding BorderBrush}"" BorderThickness=""{TemplateBinding BorderThickness}"" CornerRadius=""2"">
+          <Border Background=""{TemplateBinding Background}"" BorderBrush=""{TemplateBinding BorderBrush}"" BorderThickness=""{TemplateBinding BorderThickness}"" CornerRadius=""0"">
             <DockPanel>
               <ToggleButton x:Name=""HeaderSite"" DockPanel.Dock=""Top"" IsChecked=""{Binding IsExpanded, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}"" Cursor=""Hand"">
                 <ToggleButton.Template>

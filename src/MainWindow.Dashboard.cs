@@ -113,7 +113,7 @@ namespace ACTU
 
         private StackPanel DashboardPage(string code)
         {
-            var body = new StackPanel { Margin = new Thickness(40, 34, 80, 32), MaxWidth = 1450 };
+            var body = new StackPanel { Margin = new Thickness(14, 10, 14, 12), MaxWidth = 1450 };
             var scroll = new ScrollViewer { Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
             RegisterModule(code, scroll);
             return body;
@@ -121,15 +121,15 @@ namespace ACTU
 
         private static void DashboardHeading(StackPanel page, string title, string intro)
         {
-            page.Children.Add(DashboardText(title, 34, "InkBrush", true, new Thickness(0, 0, 0, 6)));
-            page.Children.Add(DashboardText(intro, 16, "MutedBrush", false, new Thickness(0, 0, 0, 25)));
+            page.Children.Add(DashboardText(title, 14, "InkBrush", true, new Thickness(0, 0, 0, 6)));
+            page.Children.Add(DashboardText(intro, 13, "MutedBrush", false, new Thickness(0, 0, 0, 10)));
         }
 
         private void DashboardLink(StackPanel page, string title, string description, string icon, Action open)
         {
             var row = new DockPanel();
             var copy = new StackPanel();
-            copy.Children.Add(DashboardText(title, 17, "InkBrush", true, new Thickness(0, 0, 0, 3)));
+            copy.Children.Add(DashboardText(title, 14, "InkBrush", true, new Thickness(0, 0, 0, 3)));
             if (!string.IsNullOrWhiteSpace(description))
                 copy.Children.Add(DashboardText(description, 14, "MutedBrush", false, new Thickness(0)));
             row.Children.Add(copy);

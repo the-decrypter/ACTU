@@ -1,11 +1,10 @@
-# LMT 7.1.0 (formerly ACTU)
+# LMT 7.1.1 for Windows x64 (formerly ACTU)
 
-Download **LMT-Setup-7.1.0.exe** for Windows x64. Exit ACTU before installing. Keep your existing data during setup. The installer is unsigned. The adjacent checksum covers the release executable.
+Exit LMT or ACTU, including the tray icon, before running **LMT-Setup-7.1.1.exe**. Keep your existing data during setup. The installer is unsigned. Use the accompanying SHA-256 checksum to verify the download.
 
-- Start directly in Training with a dark workspace, a light theme option, keyboard search and an editable run plan.
-- Pick Basic or Advanced and choose Auto, Low memory or Performance.
-- Search for compatible training models, train an LMT checkpoint on CPU or CUDA and export supported checkpoints for Ollama.
-- Check updates automatically or manually. Installation requires confirmation after verification.
-- GPU diagnostics now focus on device details and benchmarking. The USB formatting, boot configuration and BitLocker controls were removed.
+- Open and save training setups from the File menu. Use the toolbar or F5 and Shift+F5 to start and stop training.
+- Select tools in Explorer. Drag the pane dividers or toggle Explorer and Output with Ctrl+B and Ctrl+J.
+- Edit numeric limits directly in Model properties. Follow progress in Training monitor and keep the log open while you work.
+- Choose Basic or Advanced and your hardware profile in Tools → Options. Use Help → Check for updates for manual checks.
 
-The CPU scratch path completed a synthetic 1,200-step training and export test. Generated answers can be wrong. A clean-machine install, CUDA training, live Hub search and Ollama generation still need wider testing. Network access is required to fetch missing dependencies and weights. The optional commercial request service needs separate configuration.
+The Windows build passed automated layout, mode switching, numeric input, timer and update verification checks. Clean-machine installation and CUDA training remain unverified. Initial model and dependency downloads require internet access.

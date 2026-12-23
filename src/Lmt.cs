@@ -70,7 +70,7 @@ namespace ACTU {
         body.Children.Add(DashboardButton("Apply settings",delegate{
             if(ForgeEngine.TrainRunning){MessageBox.Show("Wait until training finishes.");return;}
             UserSettings.Advanced=level.SelectedIndex==1;UserSettings.Profile=pc.SelectedIndex;UserSettings.Configured=true;
-            try{UserSettings.Save();ApplyProfile(true); Navigation(TopCodeLbl.Text);if(UserSettings.DefaultNativeTraining && UserSettings.Advanced)tMode.SelectedIndex=3;w.DialogResult=true;}catch(Exception e){MessageBox.Show(e.Message);}
+            try{UserSettings.Save();ApplyProfile(true); if(!UserSettings.Advanced && AdvancedOnly(TopCodeLbl.Text))Go("01");else Navigation(TopCodeLbl.Text);if(UserSettings.DefaultNativeTraining && UserSettings.Advanced)tMode.SelectedIndex=3;w.DialogResult=true;}catch(Exception e){MessageBox.Show(e.Message);}
         },true));
         w.ShowDialog();
     }

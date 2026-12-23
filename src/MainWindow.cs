@@ -24,14 +24,14 @@ namespace ACTU
         protected HardwareProfile HW = new HardwareProfile();
         protected WF.NotifyIcon TrayIcon;
         protected Dictionary<string, FrameworkElement> ModulePanels = new Dictionary<string, FrameworkElement>();
-        protected List<Button> NavButtons = new List<Button>();
+        
         protected Grid ModuleHost;
 
         // Topbar & Rail Readouts
         protected TextBlock TopCodeLbl, TopActiveLbl, TopSpeedLbl;
         protected TextBlock RailStatusLbl, RailVramLbl, NavTrainBadge, NavResBadge, NavDsBadge, NavUpdBadge, NavApiBadge;
         protected Border RailLed, RailVramOuter, RailVramFill;
-        protected Button ThemeToggleBtn;
+        
 
         // Command Palette Overlay (Ctrl+K)
         protected Border PaletteOverlay;
@@ -212,6 +212,12 @@ namespace ACTU
 
         private void OnWindowKeyDown(object sender, KeyEventArgs e)
         {
+            if(e.Key==Key.F1){Go("help");e.Handled=true;return;}
+            if(e.Key==Key.F5 && PaletteOverlay.Visibility!=Visibility.Visible){
+                if(Keyboard.Modifiers==ModifierKeys.Shift)StopFromDesktop();
+                else if(Keyboard.Modifiers==ModifierKeys.None && !e.IsRepeat)StartFromDesktop();
+                e.Handled=true;return;
+            }
             if (e.Key == Key.Escape && PaletteOverlay.Visibility == Visibility.Visible)
             {
                 PaletteOverlay.Visibility = Visibility.Collapsed;
@@ -220,7 +226,12 @@ namespace ACTU
             }
             if ((Keyboard.Modifiers & ModifierKeys.Control) == ModifierKeys.Control)
             {
-                if (e.Key == Key.K)
+                if(e.Key==Key.B){ToggleTree();e.Handled=true;}
+                else if(e.Key==Key.J){ToggleLog();e.Handled=true;}
+                else if(e.Key==Key.O){OpenSetup();e.Handled=true;}
+                else if(e.Key==Key.S && Keyboard.Modifiers==(ModifierKeys.Control|ModifierKeys.Shift)){SaveSetup();e.Handled=true;}
+                else if(e.Key==Key.OemComma){Go("11");e.Handled=true;}
+                else if (e.Key == Key.K)
                 {
                     OpenCommandPalette();
                     e.Handled = true;
@@ -228,9 +239,10 @@ namespace ACTU
                 else if (e.Key >= Key.D1 && e.Key <= Key.D9)
                 {
                     int idx = (int)(e.Key - Key.D1);
-                    if (idx >= 0 && idx < NavButtons.Count)
+                    string[] ids={"01","02","04","models","06","03","08","09","11"};
+                    if (idx >= 0 && idx < ids.Length)
                     {
-                        NavButtons[idx].RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                        Go(ids[idx]);if(idx==0)ShowWorkspaceView("01",0);
                         e.Handled = true;
                     }
                 }
@@ -305,7 +317,7 @@ namespace ACTU
             PaletteCommands.Add(new KeyValuePair<string, Action>("Browse models", delegate { SwitchModule("06", "Browse models"); }));
             PaletteCommands.Add(new KeyValuePair<string, Action>("Settings", delegate { SwitchModule("11", "Settings & updates"); }));
             PaletteCommands.Add(new KeyValuePair<string, Action>("Action: Open Local knowledge\\ Folder", delegate() { Process.Start("explorer.exe", ToolsAndMemory.KnowledgeDir); }));
-            PaletteCommands.Add(new KeyValuePair<string, Action>("Action: Toggle Graphite / Drafting Paper Theme", delegate() { WpfTheme.SetThemeMode(Application.Current, this, !WpfTheme.IsPaperMode); ThemeToggleBtn.Content = WpfTheme.IsPaperMode ? "Graphite" : "Paper"; }));
+            PaletteCommands.Add(new KeyValuePair<string, Action>("Switch light / dark theme", ToggleTheme));
             PaletteCommands.Add(new KeyValuePair<string, Action>("Action: Unload GPU VRAM", delegate() { Interlocked.Increment(ref NativeWarmGeneration); NativeRuntime.Release(); LlamaEngine.StopServer(); TopActiveLbl.Text = "Idle"; RefreshHardwareAsync(); }));
         }
 
@@ -359,7 +371,7 @@ namespace ACTU
                 WasTraining = trRun;
                 string phase = ts["phase"].ToString();
                 int pct = (int)ts["percent"];
-                trPhaseLbl.Text = phase.Replace("_"," ");phaseLine.Text=trRun?"Training   "+pct+"%":"";
+                trPhaseLbl.Text = phase.Replace("_"," ");phaseLine.Text=trRun?"Training   "+pct+"%":phase.Replace("_"," ");
                 trStepLbl.Text = ts["step"] + " / " + ts["total_steps"];
                 double loss = Convert.ToDouble(ts["loss"]);
                 trLossLbl.Text = loss > 0 ? loss.ToString("F4", CultureInfo.InvariantCulture) : "--";
@@ -375,6 +387,9 @@ namespace ACTU
                 }
                 tStartBtn.IsEnabled = !trRun;
                 tStopBtn.IsEnabled = trRun;
+                runCommand.IsEnabled=runButton.IsEnabled=!trRun;
+                stopCommand.IsEnabled=stopButton.IsEnabled=trRun;
+                logCaption.Text=trRun?"Output   /   "+phase.Replace("_"," "):"Output";
                 NavTrainBadge.Text = trRun ? (pct + "%") : "QLoRA";
                 NavTrainBadge.SetResourceReference(TextBlock.ForegroundProperty, trRun ? "OkBrush" : "MutedBrush");
                 if (!trRun) RefreshAllDropdowns();
@@ -418,25 +433,21 @@ namespace ACTU
             // LEFT PANE
             Border leftBd = new Border { BorderThickness = new Thickness(0, 0, 1, 0) };
             leftBd.SetResourceReference(Border.BorderBrushProperty, "LineBrush");
-            ScrollViewer leftScroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Padding = new Thickness(12, 16, 28, 18) };
+            ScrollViewer leftScroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Padding = new Thickness(12, 2, 18, 12) };
             StackPanel left = new StackPanel();
 
-            StackPanel preBar = new StackPanel { Orientation = Orientation.Horizontal };
+
             tPresetCombo = MakeCombo(new string[] {
                 "Apply a preset…", "General-purpose", "Programming", "PC Hardware / BIOS Tuner", "Deep Math & Logic Reasoner",
                 "Cybersecurity & Net Analyst", "Game Dev & Shaders", "Dark Fiction & Worldbuilder",
                 "Research Scientist", "Executive Strategist", "Ultra-Fast CLI Utility"
             }, 0);
-            tPresetCombo.Width = 175; tPresetCombo.FontSize = 11; tPresetCombo.Padding = new Thickness(6, 3, 6, 3);
             tPresetCombo.SelectionChanged += new SelectionChangedEventHandler(delegate(object s, SelectionChangedEventArgs e)
             {
                 if (tPresetCombo.SelectedIndex > 0) { ApplyTrainPreset(tPresetCombo.SelectedItem.ToString()); tPresetCombo.SelectedIndex = 0; }
             });
-            Button bLoadBp = WpfTheme.Btn("Load setup", null); bLoadBp.Padding = new Thickness(7, 3, 7, 3); bLoadBp.FontSize = 11; bLoadBp.Margin = new Thickness(5, 0, 0, 0);
-            bLoadBp.Click += new RoutedEventHandler(delegate(object s, RoutedEventArgs e) { LoadBlueprintFile(); });
-            Button bSaveBp = WpfTheme.Btn("Save setup", null); bSaveBp.Padding = new Thickness(7, 3, 7, 3); bSaveBp.FontSize = 11; bSaveBp.Margin = new Thickness(4, 0, 0, 0);
-            bSaveBp.Click += new RoutedEventHandler(delegate(object s, RoutedEventArgs e) { SaveBlueprintFile(); });
-            preBar.Children.Add(tPresetCombo); preBar.Children.Add(bLoadBp); preBar.Children.Add(bSaveBp);
+            Section(left,"Model");
+            left.Children.Add(Prop("Preset",tPresetCombo,"Apply values to this setup"));
             tName = new TextBox { Text = "My Local Model" };
             tMode = new ComboBox();
             tMode.Items.Add("Fine-tune with LoRA");
@@ -445,7 +456,8 @@ namespace ACTU
             tMode.Items.Add("LMT checkpoint · Beta");
             tMode.SelectedIndex = UserSettings.Advanced && UserSettings.DefaultNativeTraining ? 3 : 0;
             tMode.SelectionChanged += new SelectionChangedEventHandler(delegate(object s, SelectionChangedEventArgs e) { UpdateTrainingEstimate(); });
-            left.Children.Add(WpfTheme.TwoCol(WpfTheme.Field("Model name", tName), WpfTheme.Field("Training method", tMode), 10));
+            left.Children.Add(Prop("Name",tName,"Name for the trained model"));
+            left.Children.Add(Prop("Method",tMode,"Choose how to train the model"));
 
             tTeacher = new ComboBox();
             for (int i = 0; i < LlamaEngine.Catalog.Length; i++)
@@ -460,18 +472,21 @@ namespace ACTU
             tStudent.IsEnabled = tMode.SelectedIndex == 0;
             tMode.SelectionChanged += delegate { tStudent.IsEnabled = tMode.SelectedIndex == 0; };
             tStudent.SelectionChanged += new SelectionChangedEventHandler(delegate(object s, SelectionChangedEventArgs e) { UpdateTrainingEstimate(); });
-            left.Children.Add(WpfTheme.TwoCol(WpfTheme.Field("Teacher", tTeacher), WpfTheme.Field("Starting model", tStudent), 10));
+            left.Children.Add(Prop("Starting model",tStudent,"Weights to fine-tune"));
+            left.Children.Add(Prop("Teacher",tTeacher,"Writes examples for the starting model"));
 
             tPurpose = new TextBox { Text = "General-purpose assistant for coding, learning, and everyday questions" };
-            left.Children.Add(WpfTheme.Field("Purpose", tPurpose));
+            left.Children.Add(Prop("Purpose",tPurpose,"Describe the tasks the model should learn"));
 
-            left.Children.Add(WpfTheme.SectionHeader("Training budget", null));
-            TextBlock dummy;
-            Grid gSamp = WpfTheme.SliderRow("Teacher questions", 10, 1000, 40, 5, " pairs", out tSamples, out dummy, UpdateTrainingEstimate);
-            Grid gEp   = WpfTheme.SliderRow("Epochs", 1, 10, 3, 1, " ep", out tEpochs, out dummy, UpdateTrainingEstimate);
-            Grid gSt   = WpfTheme.SliderRow("Step limit", 20, 20000, 60, 10, " steps", out tSteps, out dummy, UpdateTrainingEstimate);
-            left.Children.Add(WpfTheme.ThreeCol(gSamp, gEp, gSt, 10));
-
+            TextBlock dummy; Section(left,"Training limits");
+            tSamples=new Slider{Minimum=10,Maximum=1000,Value=40};
+            tEpochs=new Slider{Minimum=1,Maximum=10,Value=3};
+            tSteps=new Slider{Minimum=20,Maximum=20000,Value=60};
+            foreach(var slider in new[]{tSamples,tEpochs,tSteps})slider.ValueChanged+=delegate{UpdateTrainingEstimate();};
+            left.Children.Add(NumberRow("Teacher questions",tSamples,"Examples to generate"));
+            left.Children.Add(NumberRow("Epochs",tEpochs,"Passes through the dataset"));
+            left.Children.Add(NumberRow("Step limit",tSteps,"Maximum optimizer steps"));
+            Section(left,"Data and access");
             WrapPanel permWrap = new WrapPanel { Margin = new Thickness(0, 4, 0, 10) };
             tIncRes = new CheckBox { Content = "Verified examples", IsChecked = true, Margin = new Thickness(0, 0, 14, 6) };
             tCWeb   = new CheckBox { Content = "Internet Access", IsChecked = true, Margin = new Thickness(0, 0, 14, 6) };
@@ -639,7 +654,7 @@ namespace ACTU
             leftBd.Child = leftScroll;
 
             // RIGHT PANE: Good/Bad Traits, Extra Data, Live Estimate, DirectX Loss Chart & Log
-            ScrollViewer rightScroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Padding = new Thickness(12, 16, 28, 18) };
+            ScrollViewer rightScroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Padding = new Thickness(12, 2, 18, 12) };
             StackPanel right = new StackPanel();
             var trainingExtras = new StackPanel { Margin = new Thickness(0, 8, 0, 0) };
 
@@ -677,7 +692,7 @@ namespace ACTU
             trainingExtras.Children.Add(WpfTheme.Field("Additional instructions", tRules));
 
             // Time Estimate + Start Buttons + Live Stats + DirectX Loss Curve
-            right.Children.Add(WpfTheme.SectionHeader("Training progress", null));
+            
             Border estBd = new Border { BorderThickness = new Thickness(1), Padding = new Thickness(12, 9, 12, 9), Margin = new Thickness(0, 0, 0, 10) };
             estBd.SetResourceReference(Border.BackgroundProperty, "SurfaceBrush");
             estBd.SetResourceReference(Border.BorderBrushProperty, "LineStrongBrush");
@@ -746,11 +761,11 @@ namespace ACTU
             tConsole = WpfTheme.ConsoleBox(170);
             tConsole.Height = 175;
             tConsole.Text = "Training progress and messages will appear here.";
-            right.Children.Add(tConsole);
+            
 
             rightScroll.Content = right;
             leftBd.BorderThickness = new Thickness(0);
-            AddPlan(leftBd,rightScroll,left,preBar);
+            AddPlan(leftBd,rightScroll);
         }
 
         private Border MakeLiveTile(string k, string initVal, out TextBlock valRef, int col, bool highlight)
@@ -989,6 +1004,7 @@ namespace ACTU
             }
             if(!UserSettings.Advanced && tMode.SelectedIndex>1){ MessageBox.Show("Select Advanced in Settings for scratch training.");return;}
             if(!sp.ActuNativeOnly && !ConfirmUse())return;
+            if(outputPane.Visibility!=Visibility.Visible)ToggleLog();
             tStartBtn.IsEnabled = false;
             WasTraining = true;
             Interlocked.Increment(ref NativeWarmGeneration);
@@ -2397,3 +2413,4 @@ namespace ACTU
         }
     }
 }
+
