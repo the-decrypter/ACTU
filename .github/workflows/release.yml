@@ -1,43 +1,41 @@
-name: Build and Publish ACTU Release
-
+name: Publish LMT for Windows
 on:
   push:
-    tags:
-      - 'v*'
+    branches: [main]
+    paths: [VERSION]
   workflow_dispatch:
-
 permissions:
   contents: write
-
 jobs:
-  build-windows-installer:
+  windows:
     runs-on: windows-latest
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Compile Pure Native DirectX WPF ACTU.exe v4.0.0
+      - uses: actions/checkout@v4
+      - name: Compile and package
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
+          $v = (Get-Content VERSION -Raw).Trim()
+          if ($v -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$') { throw 'Invalid version' }
           .\installer\compile_actu.ps1
-
-      - name: Compile Professional Inno Setup Installer (ACTU-Setup.exe)
-        shell: pwsh
-        run: |
-          $iscc = "C:\Program Files\Inno Setup 7\ISCC.exe"
-          if (-not (Test-Path $iscc)) { $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" }
-          if (-not (Test-Path $iscc)) {
+          if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
+          $iscc = Get-ChildItem 'C:\Program Files*\Inno Setup *\ISCC.exe' | Sort-Object FullName -Descending | Select-Object -First 1
+          if (!$iscc) {
             choco install innosetup -y --no-progress
-            if (Test-Path "C:\Program Files\Inno Setup 7\ISCC.exe") { $iscc = "C:\Program Files\Inno Setup 7\ISCC.exe" }
-            elseif (Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe") { $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" }
+            $iscc = Get-ChildItem 'C:\Program Files*\Inno Setup *\ISCC.exe' | Select-Object -First 1
           }
-          & $iscc installer\ACTU.iss
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-      - name: Publish ACTU-Setup.exe and ACTU.exe to GitHub Releases
-        uses: softprops/action-gh-release@v2
-        with:
-          generate_release_notes: true
-          files: |
-            dist/ACTU-Setup.exe
-            build/ACTU.exe
+          & $iscc.FullName installer\ACTU.iss
+          if ($LASTEXITCODE -ne 0) { throw 'Installer failed' }
+          $asset = Get-Item "dist\LMT-Setup-$v.exe"
+          if ($asset.Length -lt 100000) { throw 'Empty installer' }
+          $hash = (Get-FileHash $asset.FullName -Algorithm SHA256).Hash
+          "$hash  $($asset.Name)" | Set-Content -Encoding ascii "$($asset.FullName).sha256"
+          "VERSION=$v" >> $env:GITHUB_ENV
+      - name: Publish installer
+        if: github.ref == 'refs/heads/main'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $v = $env:VERSION
+          gh release create "v$v" "dist/LMT-Setup-$v.exe" "dist/LMT-Setup-$v.exe.sha256" --target "$env:GITHUB_SHA" --title "LMT $v (formerly ACTU)" --notes-file RELEASE.md --latest

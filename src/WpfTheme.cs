@@ -9,7 +9,7 @@ namespace ACTU
     public static class WpfTheme
     {
         public static bool IsPaperMode = false;
-        public static FontFamily FontDisplay = new FontFamily("Bahnschrift, Segoe UI");
+        public static FontFamily FontDisplay = new FontFamily("Segoe UI Variable Display, Segoe UI");
         public static FontFamily FontBody    = new FontFamily("Segoe UI");
         public static FontFamily FontMono    = new FontFamily("Cascadia Mono, Consolas");
 
@@ -48,9 +48,9 @@ namespace ACTU
 
       <Trigger Property=""Orientation"" Value=""Vertical"">
 
-        <Setter Property=""Width"" Value=""9""/>
+        <Setter Property=""Width"" Value=""6""/>
 
-        <Setter Property=""MinWidth"" Value=""9""/>
+        <Setter Property=""MinWidth"" Value=""6""/>
 
         <Setter Property=""Template"">
 
@@ -156,7 +156,7 @@ namespace ACTU
       <Setter.Value>
         <ControlTemplate TargetType=""{x:Type Button}"">
           <Border x:Name=""bd"" Background=""{TemplateBinding Background}"" BorderBrush=""{TemplateBinding BorderBrush}""
-                  BorderThickness=""{TemplateBinding BorderThickness}"" CornerRadius=""2"" Padding=""{TemplateBinding Padding}"">
+                  BorderThickness=""{TemplateBinding BorderThickness}"" CornerRadius=""8"" Padding=""{TemplateBinding Padding}"">
             <ContentPresenter HorizontalAlignment=""{TemplateBinding HorizontalContentAlignment}"" VerticalAlignment=""Center""/>
           </Border>
           <ControlTemplate.Triggers>
@@ -209,6 +209,18 @@ namespace ACTU
     <Setter Property=""Padding"" Value=""8,6""/>
     <Setter Property=""FontSize"" Value=""13""/>
     <Setter Property=""SelectionBrush"" Value=""{DynamicResource SignalBrush}""/>
+    <Setter Property=""Template"">
+      <Setter.Value>
+        <ControlTemplate TargetType=""{x:Type TextBox}"">
+          <Border Background=""{TemplateBinding Background}"" BorderBrush=""{TemplateBinding BorderBrush}""
+                  BorderThickness=""{TemplateBinding BorderThickness}"" CornerRadius=""8"">
+            <ScrollViewer x:Name=""PART_ContentHost"" Margin=""{TemplateBinding Padding}""
+                          Focusable=""False"" HorizontalScrollBarVisibility=""{TemplateBinding HorizontalScrollBarVisibility}""
+                          VerticalScrollBarVisibility=""{TemplateBinding VerticalScrollBarVisibility}""/>
+          </Border>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
     <Style.Triggers>
       <Trigger Property=""IsKeyboardFocused"" Value=""True"">
         <Setter Property=""BorderBrush"" Value=""{DynamicResource SignalBrush}""/>
@@ -258,13 +270,13 @@ namespace ACTU
                           IsChecked=""{Binding IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}"">
               <ToggleButton.Template>
                 <ControlTemplate TargetType=""{x:Type ToggleButton}"">
-                  <Border Background=""{DynamicResource WellBrush}"" BorderBrush=""{DynamicResource LineStrongBrush}"" BorderThickness=""1"" CornerRadius=""2"">
+                  <Border Background=""{DynamicResource WellBrush}"" BorderBrush=""{DynamicResource LineStrongBrush}"" BorderThickness=""1"" CornerRadius=""8"">
                     <Grid>
                       <Grid.ColumnDefinitions>
                         <ColumnDefinition Width=""*""/>
                         <ColumnDefinition Width=""24""/>
                       </Grid.ColumnDefinitions>
-                      <TextBlock Grid.Column=""1"" Text=""v"" Foreground=""{DynamicResource MutedBrush}"" FontFamily=""Consolas"" FontSize=""11"" HorizontalAlignment=""Center"" VerticalAlignment=""Center""/>
+                      <TextBlock Grid.Column=""1"" Text=""⌄"" Foreground=""{DynamicResource MutedBrush}"" FontFamily=""Consolas"" FontSize=""11"" HorizontalAlignment=""Center"" VerticalAlignment=""Center""/>
                     </Grid>
                   </Border>
                 </ControlTemplate>
@@ -296,9 +308,10 @@ namespace ACTU
         <ControlTemplate TargetType=""{x:Type CheckBox}"">
           <StackPanel Orientation=""Horizontal"" VerticalAlignment=""Center"">
             <Border x:Name=""box"" Width=""15"" Height=""15"" Background=""{DynamicResource WellBrush}""
-                    BorderBrush=""{DynamicResource LineStrongBrush}"" BorderThickness=""1"" CornerRadius=""2"" Margin=""0,0,7,0"">
-              <TextBlock x:Name=""mark"" Text=""X"" FontFamily=""Consolas"" FontSize=""10"" FontWeight=""Bold""
-                         Foreground=""#FFFFFF"" HorizontalAlignment=""Center"" VerticalAlignment=""Center"" Visibility=""Collapsed""/>
+                    BorderBrush=""{DynamicResource LineStrongBrush}"" BorderThickness=""1"" CornerRadius=""4"" Margin=""0,0,7,0"">
+              <Path x:Name=""mark"" Data=""M 1,5 L 4,8 L 9,2"" Stroke=""White"" StrokeThickness=""1.5""
+                    StrokeStartLineCap=""Round"" StrokeEndLineCap=""Round"" HorizontalAlignment=""Center""
+                    VerticalAlignment=""Center"" Visibility=""Collapsed""/>
             </Border>
             <ContentPresenter VerticalAlignment=""Center""/>
           </StackPanel>
@@ -464,7 +477,7 @@ namespace ACTU
     <Setter Property=""Template"">
       <Setter.Value>
         <ControlTemplate TargetType=""{x:Type Expander}"">
-          <Border Background=""{TemplateBinding Background}"" BorderBrush=""{TemplateBinding BorderBrush}"" BorderThickness=""{TemplateBinding BorderThickness}"" CornerRadius=""2"">
+          <Border Background=""{TemplateBinding Background}"" BorderBrush=""{TemplateBinding BorderBrush}"" BorderThickness=""{TemplateBinding BorderThickness}"" CornerRadius=""8"">
             <DockPanel>
               <ToggleButton x:Name=""HeaderSite"" DockPanel.Dock=""Top"" IsChecked=""{Binding IsExpanded, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}"" Cursor=""Hand"">
                 <ToggleButton.Template>
@@ -538,17 +551,17 @@ namespace ACTU
             }
             else
             {
-                r["BgBrush"]         = B("#F3F1EB");
-                r["SurfaceBrush"]    = B("#FAF9F5");
-                r["WellBrush"]       = B("#EAE7DF");
+                r["BgBrush"]         = B("#FFFFFF");
+                r["SurfaceBrush"]    = B("#FFFFFF");
+                r["WellBrush"]       = B("#F5F1ED");
                 r["ElevBrush"]       = B("#FFFFFF");
-                r["LineBrush"]       = B("#D4D0C5");
-                r["LineStrongBrush"] = B("#B5B0A3");
-                r["InkBrush"]        = B("#161614");
-                r["MutedBrush"]      = B("#5E5C54");
-                r["DimBrush"]        = B("#8A877E");
-                r["SignalBrush"]     = B("#D1430E");
-                r["SignalSoftBrush"] = B("#FCECE6");
+                r["LineBrush"]       = B("#E8E1DA");
+                r["LineStrongBrush"] = B("#C9BDB3");
+                r["InkBrush"]        = B("#211B17");
+                r["MutedBrush"]      = B("#5A5048");
+                r["DimBrush"]        = B("#695E55");
+                r["SignalBrush"]     = B("#A53F14");
+                r["SignalSoftBrush"] = B("#FBEADE");
                 r["OkBrush"]         = B("#1B7F55");
                 r["OkSoftBrush"]     = B("#E5F5EE");
                 r["WarnBrush"]       = B("#B45309");
@@ -557,7 +570,7 @@ namespace ACTU
                 r["BanSoftBrush"]    = B("#FDECEB");
                 r["InfoBrush"]       = B("#1D4ED8");
                 r["InfoSoftBrush"]   = B("#DBEAFE");
-                r["CodeBgBrush"]     = B("#181816");
+                r["CodeBgBrush"]     = B("#F5F1ED");
             }
             if (win != null) Theme.ApplyDarkTitleBar(win, !paper);
         }
@@ -579,7 +592,7 @@ namespace ACTU
             TextBlock tb = new TextBlock();
             tb.Text = title;
             tb.FontFamily = FontDisplay;
-            tb.FontSize = 14.5;
+            tb.FontSize = 18;
             tb.FontWeight = FontWeights.Bold;
             tb.SetResourceReference(TextBlock.ForegroundProperty, "InkBrush");
             tb.VerticalAlignment = VerticalAlignment.Center;
@@ -594,7 +607,7 @@ namespace ACTU
             sp.Margin = new Thickness(0, 0, 0, 8);
             TextBlock l = new TextBlock();
             l.Text = label;
-            l.FontSize = 11.5;
+            l.FontSize = 13;
             l.FontWeight = FontWeights.SemiBold;
             l.SetResourceReference(TextBlock.ForegroundProperty, "MutedBrush");
             l.Margin = new Thickness(0, 2, 0, 4);
@@ -622,7 +635,7 @@ namespace ACTU
             tb.FontSize = 11.5;
             tb.MinHeight = minHeight;
             tb.SetResourceReference(TextBox.BackgroundProperty, "CodeBgBrush");
-            tb.Foreground = B("#D6D6D0");
+            tb.SetResourceReference(TextBox.ForegroundProperty, "InkBrush");
             tb.SetResourceReference(TextBox.BorderBrushProperty, "LineBrush");
             tb.Padding = new Thickness(10, 8, 10, 8);
             return tb;

@@ -1,3 +1,4 @@
+param([switch]$Preview)
 $ErrorActionPreference = "Stop"
 
 $Root = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
@@ -10,7 +11,8 @@ $fx  = Split-Path -Parent $csc
 $wpf = Join-Path $fx "WPF"
 
 $sources = Get-ChildItem -Path (Join-Path $Root "src") -Filter "*.cs" | Sort-Object Name | ForEach-Object { $_.FullName }
-$exeOut  = Join-Path $BuildDir "ACTU.exe"
+$exeName = if ($Preview) { "ACTU-v7-preview.exe" } else { "ACTU.exe" }
+$exeOut  = Join-Path $BuildDir $exeName
 $icoPath = Join-Path $Root "assets\actu.ico"
 
 $argsList = @(
@@ -32,7 +34,12 @@ $argsList = @(
     "/reference:$wpf\PresentationFramework.dll"
 ) + $sources
 
-Write-Host "[Compile] Building 100% Pure Native DirectX WPF ACTU.exe v5.6.1 (Zero HTML / Zero Browser)..."
+$coverResources = Get-ChildItem -LiteralPath (Join-Path $Root "assets\covers") -Filter "*.jpg" |
+    ForEach-Object { "/resource:$($_.FullName),ACTU.Cover.$($_.Name)" }
+$argsList += $coverResources
+if ($Preview) { $argsList += "/define:ACTU_DESIGN_PREVIEW" }
+
+Write-Host "[Compile] Building the ACTU Windows desktop app..."
 & $csc @argsList
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 Write-Host "[OK] Compiled standalone native desktop app: $exeOut"

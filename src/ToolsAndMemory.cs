@@ -216,11 +216,11 @@ namespace ACTU
             else if (userMsg.StartsWith("/stats"))
             {
                 int fc; long bytes = GetKnowledgeTotalBytes(out fc);
-                bool hasFts = File.Exists(Path.Combine(KnowledgeDir, "knowledge_fts.db"));
+                bool hasFts = File.Exists(ResearchEngine.WebIndexPath);
                 sb.AppendLine("[ACTU WORKSTATION STATS]:");
                 sb.AppendLine("  Knowledge Folder : " + KnowledgeDir);
                 sb.AppendLine("  Scraped Files    : " + fc + " (" + Math.Round(bytes / (1024.0 * 1024.0), 2) + " MB) | FTS5 Index: " + (hasFts ? "ACTIVE" : "NONE"));
-                sb.AppendLine("  Verified Docs    : " + ResearchEngine.StatVerified + " | Drive Free: " + GetDriveFreeGb(KnowledgeDir) + " GB");
+                sb.AppendLine("  Saved training pairs: " + (ResearchEngine.SavedPairs < 0 ? "Counting..." : ResearchEngine.SavedPairs.ToString("N0")) + " | Drive Free: " + GetDriveFreeGb(KnowledgeDir) + " GB");
                 sb.AppendLine("  Active Engine    : " + (LlamaEngine.IsServerOnline() ? ("ONLINE (" + LlamaEngine.ActiveModelAlias + ")") : "IDLE"));
                 usedTags.Add("STATS");
             }
@@ -358,7 +358,8 @@ namespace ACTU
         {
             InitDirs();
             List<string[]> list = new List<string[]>();
-            string[] dirs = Directory.GetDirectories(KnowledgeDir);
+            Directory.CreateDirectory(ResearchEngine.ImportedKnowledgeDir);
+            string[] dirs = Directory.GetDirectories(ResearchEngine.ImportedKnowledgeDir);
             for (int i = 0; i < dirs.Length; i++)
             {
                 string[] files = Directory.GetFiles(dirs[i], "*.*", SearchOption.AllDirectories);
@@ -397,7 +398,7 @@ namespace ACTU
         public static int AddKnowledge(string colName, string srcPath, string noteTitle, string rawNote)
         {
             InitDirs();
-            string colDir = Path.Combine(KnowledgeDir, Sanitize(colName));
+            string colDir = Path.Combine(ResearchEngine.ImportedKnowledgeDir, Sanitize(colName));
             Directory.CreateDirectory(colDir);
             int added = 0;
             if (!string.IsNullOrEmpty(rawNote))
@@ -430,22 +431,39 @@ namespace ACTU
             return added;
         }
 
-        public static string QueryKnowledge(string colName, string query, int maxChars)
+        public static bool IsIndexedCollection(string collection)
         {
-            string ftsDb = Path.Combine(KnowledgeDir, "knowledge_fts.db");
-            string ftsPy = Path.Combine(ForgeEngine.TrainerDir, "fts_query.py");
-            if ((string.IsNullOrEmpty(colName) || colName == "Scraped" || colName == "(All FTS5)") && File.Exists(ftsDb) && File.Exists(ftsPy))
+            return collection == "Scraped" || collection == "(All FTS5)";
+        }
+
+        public static string QueryIndexedKnowledge(string query, int maxChars, bool includeVerified = true, string publicPack = null)
+        {
+            string db = includeVerified ? ResearchEngine.WebIndexPath : "";
+            string script = Path.Combine(ForgeEngine.TrainerDir, "fts_query.py");
+            string args = "";
+            if (publicPack != null)
             {
-                string py = ResearchEngine.FindAnyPythonExe();
-                if (!string.IsNullOrEmpty(py))
+                foreach (string path in ResearchEngine.SelectedPublicPacks(publicPack))
                 {
-                    string ftsOut = HardwareEngine.RunProcessCapture(py, "\"" + ftsPy + "\" --db \"" + ftsDb + "\" --query \"" + query.Replace("\"", " ") + "\" --limit 6", 4000).Trim();
-                    if (!string.IsNullOrEmpty(ftsOut))
-                        return ftsOut.Length > maxChars ? ftsOut.Substring(0, maxChars) : ftsOut;
+                    if (File.Exists(path)) args += " --public-pack " + MainWindow.QuoteProcessArgument(path);
                 }
             }
+            if ((!File.Exists(db) && args.Length == 0) || !File.Exists(script)) return "";
+            string py = ResearchEngine.FindAnyPythonExe();
+            if (string.IsNullOrEmpty(py)) return "";
+            string result = HardwareEngine.RunProcessCapture(py, "-X utf8 " + MainWindow.QuoteProcessArgument(script) +
+                (File.Exists(db) ? " --db " + MainWindow.QuoteProcessArgument(db) : "") +
+                args + " --query=" + MainWindow.QuoteProcessArgument(query) + " --limit 4", 20000, Encoding.UTF8).Trim();
+            if (!result.StartsWith("[1]", StringComparison.Ordinal)) return "";
+            return result.Length > maxChars ? result.Substring(0, maxChars) : result;
+        }
 
-            string colDir = string.IsNullOrEmpty(colName) ? KnowledgeDir : Path.Combine(KnowledgeDir, Sanitize(colName));
+        public static string QueryKnowledge(string colName, string query, int maxChars)
+        {
+            if (string.IsNullOrEmpty(colName) || IsIndexedCollection(colName) || colName == "sorted-knowledge")
+                return QueryIndexedKnowledge(query, maxChars);
+
+            string colDir = string.IsNullOrEmpty(colName) ? KnowledgeDir : Path.Combine(ResearchEngine.ImportedKnowledgeDir, Sanitize(colName));
             if (!Directory.Exists(colDir)) return "";
             string[] terms = Regex.Split(query.ToLowerInvariant(), @"[^a-z0-9_]+");
             List<string> goodTerms = new List<string>();

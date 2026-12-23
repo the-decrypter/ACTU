@@ -8,6 +8,7 @@ Uses ultra-compact numeric score output (1:92 2:15 3:88 ...) so verifying thousa
 websites takes seconds instead of hours.
 """
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 import queue
@@ -31,7 +32,7 @@ SYSTEM_CHECKER_PROMPT = (
 
 
 def init_fts_db(db_path):
-    conn = sqlite3.connect(db_path, timeout=30)
+    conn = sqlite3.connect(db_path, timeout=30, check_same_thread=False)
     conn.execute("PRAGMA journal_mode=WAL;")
     conn.execute("PRAGMA synchronous=OFF;")
     conn.execute("PRAGMA cache_size=-131072;")
@@ -102,7 +103,7 @@ def verify_megabatch(session, port, batch, min_score, domain, dd_budget_lock, dd
     for i, it in enumerate(batch, 1):
         t = (it.get("title") or "").replace("\r", " ").replace("\n", " ").strip()[:65]
         src = (it.get("source") or "WEB")[:12]
-        sn = (it.get("snippet") or "").replace("\r", " ").replace("\n", " ").strip()[:165]
+        sn = (it.get("snippet") or "").replace("\r", " ").replace("\n", " ").strip()[:420 if src == "WEB" else 165]
         lines.append(f"{i}) [{src}] {t} -- {sn}")
 
     # Compact output needs only ~4 tokens per item (e.g. "45:92 ")
@@ -113,17 +114,12 @@ def verify_megabatch(session, port, batch, min_score, domain, dd_budget_lock, dd
     results = []
     borderline = []
     for i, it in enumerate(batch, 1):
-        if i in scores:
-            sc = scores[i]
-            from_ai = True
-        else:
-            # Fast fallback if model truncated the final 1-2 items of a 50-item mega-batch
-            src = (it.get("source") or "").upper()
-            sc = 88 if any(k in src for k in ("WIKI", "ARXIV", "FINEWEB", "COSMOPEDIA", "OPENALEX", "STACKOVERFLOW")) else 78
-            from_ai = False
-
+        if i not in scores:
+            results.append((it, 0, "REJECTED", "Verifier returned no score", False))
+            continue
+        sc = scores[i]
         if sc >= min_score:
-            results.append((it, sc, "VERIFIED", f"Mega-Batch AI Confirmed ({sc}%)" if from_ai else f"Trusted Corpus ({sc}%)", False))
+            results.append((it, sc, "VERIFIED", f"Mega-Batch AI Confirmed ({sc}%)", False))
         elif sc < 40:
             results.append((it, sc, "REJECTED", f"Mega-Batch AI Rejected ({sc}% low accuracy/spam)", False))
         else:
@@ -146,7 +142,7 @@ def verify_megabatch(session, port, batch, min_score, domain, dd_budget_lock, dd
                 )
                 dd_rep = call_local_llama(session, port, dd_prompt, max_tokens=20)
                 dd_sc = parse_compact_scores(dd_rep, 1).get(1, sc)
-                vd = "VERIFIED" if dd_sc >= (min_score - 5) else "REJECTED"
+                vd = "VERIFIED" if dd_sc >= min_score else "REJECTED"
                 results.append((it, dd_sc, vd, f"[Deep-Dive] Wiki Cross-Checked ({dd_sc}%)", True))
                 continue
         vd = "VERIFIED" if sc >= min_score else "REJECTED"
@@ -179,47 +175,43 @@ def main():
         print("VERIFY_DONE|done=0|verified=0|rejected=0|dd=0|dps=0.0", flush=True)
         return
 
-    # Stream-load & deduplicate pending items so the AI never checks the same site twice!
-    items = []
-    seen = set()
-    with open(args.pending_file, "r", encoding="utf-8", errors="ignore") as f:
-        for line in f:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                obj = json.loads(line)
-                if not obj.get("snippet"):
+    def read_batches():
+        batch = []
+        seen = set()
+        with open(args.pending_file, "r", encoding="utf-8-sig", errors="replace") as source:
+            for line in source:
+                try:
+                    item = json.loads(line)
+                    if not item.get("snippet"):
+                        continue
+                    key = (item.get("url") or item.get("title") or "").strip().lower()
+                except (ValueError, AttributeError):
                     continue
-                key = (obj.get("url") or obj.get("title") or "").strip().lower()
                 if key and key in seen:
                     continue
+                if len(seen) >= 250000:
+                    seen.clear()
                 if key:
                     seen.add(key)
-                items.append(obj)
-            except Exception:
-                continue
+                batch.append(item)
+                if len(batch) == args.batch_size:
+                    yield batch
+                    batch = []
+        if batch:
+            yield batch
 
-    total = len(items)
-    if total == 0:
-        print("VERIFY_DONE|done=0|verified=0|rejected=0|dd=0|dps=0.0", flush=True)
-        return
-
-    batches = build_megabatches(items, args.batch_size)
-    if len(batches) == 1:
-        print(f"VERIFY_LOG|ALL-AT-ONCE MODE: Asking local AI ALL {total} scraped items in 1 SINGLE MEGA-PROMPT!", flush=True)
-    else:
-        conc = min(len(batches), args.slots) * len(batches[0])
-        print(f"VERIFY_LOG|MEGA-BATCH MODE: {total:,} unique items -> {len(batches):,} mega-prompts ({len(batches[0])} sites/prompt x {args.slots} GPU slots = {conc} sites scored AT ONCE!)", flush=True)
+    with open(args.pending_file, "rb") as source:
+        total = sum(block.count(b"\n") for block in iter(lambda: source.read(1024 * 1024), b""))
+    total = max(1, total)
+    args.batch_size = max(1, min(50, args.batch_size))
 
     shards_dir = os.path.join(args.knowledge_dir, "Scraped", "Verified_Shards")
     os.makedirs(shards_dir, exist_ok=True)
     jsonl_path = os.path.join(args.knowledge_dir, "verified_dataset.jsonl")
     fts_path = os.path.join(args.knowledge_dir, "knowledge_fts.db")
 
-    batch_q = queue.Queue()
-    for b in batches:
-        batch_q.put(b)
+    batches = read_batches()
+    read_lock = threading.Lock()
 
     write_lock = threading.Lock()
     dd_budget_lock = threading.Lock()
@@ -264,14 +256,14 @@ def main():
     def worker():
         sess = requests.Session()
         while True:
-            try:
-                batch = batch_q.get_nowait()
-            except queue.Empty:
+            with read_lock:
+                batch = next(batches, None)
+            if batch is None:
                 break
             try:
                 res_list = verify_megabatch(sess, args.port, batch, args.min_score, args.domain, dd_budget_lock, dd_state)
             except Exception:
-                res_list = [(it, 80, "VERIFIED", "Fallback pass", False) for it in batch]
+                res_list = [(it, 0, "REJECTED", "Verifier request failed", False) for it in batch]
 
             with write_lock:
                 last_emit_tuple = None
@@ -284,7 +276,7 @@ def main():
                     url = (it.get("url") or "").replace("|", " ")
                     snip = it.get("snippet") or ""
                     q_txt = it.get("q") or f"Explain {title} clearly in English."
-                    a_txt = it.get("a") or snip[:1800]
+                    a_txt = it.get("a") or snip[:3600 if src == "WEB" else 1800]
 
                     if vd == "VERIFIED":
                         st["verified"] += 1
@@ -312,12 +304,11 @@ def main():
                         flush=True,
                     )
 
-    n_workers = max(1, min(len(batches), min(10, args.slots)))
-    threads = [threading.Thread(target=worker, daemon=True) for _ in range(n_workers)]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join()
+    n_workers = max(1, min(10, args.slots))
+    with ThreadPoolExecutor(max_workers=n_workers) as executor:
+        workers = [executor.submit(worker) for _ in range(n_workers)]
+        for future in workers:
+            future.result()
 
     with write_lock:
         flush_verified()

@@ -70,7 +70,7 @@ namespace ACTU
 
     {
 
-        public static string RunProcessCapture(string exe, string args, int timeoutMs)
+        public static string RunProcessCapture(string exe, string args, int timeoutMs, System.Text.Encoding outputEncoding = null)
 
         {
 
@@ -88,6 +88,8 @@ namespace ACTU
 
                 psi.RedirectStandardOutput = true;
 
+                if (outputEncoding != null) psi.StandardOutputEncoding = outputEncoding;
+
                 psi.RedirectStandardError = true;
 
                 psi.CreateNoWindow = true;
@@ -96,11 +98,14 @@ namespace ACTU
 
                 {
 
-                    string output = p.StandardOutput.ReadToEnd();
-
-                    p.WaitForExit(timeoutMs);
-
-                    return output;
+                    var output = p.StandardOutput.ReadToEndAsync();
+                    p.BeginErrorReadLine();
+                    if (!p.WaitForExit(timeoutMs) || !output.Wait(timeoutMs))
+                    {
+                        if (!p.HasExited) p.Kill();
+                        return "";
+                    }
+                    return output.Result;
 
                 }
 

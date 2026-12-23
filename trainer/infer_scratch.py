@@ -2,6 +2,7 @@
 
 
 import argparse
+import json
 
 
 import torch
@@ -25,7 +26,8 @@ def main():
     p.add_argument("--ckpt", required=True)
 
 
-    p.add_argument("--prompt", required=True)
+    p.add_argument("--prompt", default="")
+    p.add_argument("--describe-native", action="store_true")
 
 
     p.add_argument("--max-new", type=int, default=220)
@@ -40,10 +42,35 @@ def main():
 
 
 
-    device = "cuda" if torch.cuda.is_available() else "cpu"
+    device = "cpu" if args.describe_native else ("cuda" if torch.cuda.is_available() else "cpu")
 
 
-    ck = torch.load(args.ckpt, map_location=device, weights_only=False)
+    ck = torch.load(args.ckpt, map_location=device, weights_only=True)
+
+
+    if args.describe_native:
+        if ck.get("format") != "actu-native-v1" or not isinstance(ck.get("state_dict"), dict):
+            p.error("This is not an ACTU Native model.")
+        print(json.dumps({"name": ck["name"], "purpose": ck["purpose"], "context": ck["config"]["context"],
+                          "validation_loss": ck["validation_loss"]}))
+        return
+
+    if ck.get("format") in ("actu-bpe-v1", "actu-custom-llama-v1", "actu-native-v1"):
+        if ck.get("validation_loss", float("inf")) > 5.0:
+            print("The student needs more varied training examples before I can show a reliable generated answer. "
+                  "Use 02 Knowledge Scraper to collect and verify more examples, then train again.")
+            return
+        from scratch_model import CustomStudent, ScratchStudent, generate
+        from tokenizers import Tokenizer
+        tokenizer = Tokenizer.from_str(ck["tokenizer"])
+        tokenizer.encode_special_tokens = True
+        model_type = CustomStudent if ck["format"] == "actu-custom-llama-v1" else ScratchStudent
+        model = model_type(**ck["config"]).to(device)
+        model.load_state_dict(ck["state_dict"])
+        model.eval()
+        answer = generate(tokenizer, model, args.prompt, ck["config"]["context"], args.max_new, args.temp, device)
+        print(answer or "The student did not produce an answer for this prompt.")
+        return
 
 
     stoi, itos = ck["stoi"], ck["itos"]

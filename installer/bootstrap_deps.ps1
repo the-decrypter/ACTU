@@ -52,46 +52,72 @@ $engineDir = Join-Path $env:LOCALAPPDATA "ACTU\llama-engine"
 New-Item -ItemType Directory -Force -Path $engineDir | Out-Null
 $existingServer = Get-ChildItem -Path $engineDir -Filter "llama-server.exe" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
 
-if ($existingServer) {
-    Log "[SKIPPED] llama-server.exe already installed at $($existingServer.FullName)"
+function Test-EngineServer([string]$Path) {
+    try {
+        $check = Start-Process -FilePath $Path -ArgumentList "--version" -WindowStyle Hidden -PassThru -ErrorAction Stop
+        if (-not $check.WaitForExit(10000)) { $check.Kill(); return $false }
+        return ($check.ExitCode -eq 0)
+    } catch {
+        return $false
+    }
+}
+
+if ($existingServer -and (Test-EngineServer $existingServer.FullName)) {
+    Log "[SKIPPED] A working local chat engine is already installed."
 } else {
     try {
-        Log "[INSTALLING] Downloading latest ggml-org/llama.cpp ($backend) from GitHub Releases..."
-        $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/ggml-org/llama.cpp/releases/latest" -Headers @{ "User-Agent" = "ACTU-Setup/1.0" }
-        $mainAsset = $null
-        $cudartAsset = $null
-
-        foreach ($a in $rel.assets) {
-            $ln = ($a.name + "").ToLowerInvariant()
-            if (-not ($ln.EndsWith(".zip") -and $ln.Contains("win") -and $ln.Contains("x64"))) { continue }
-            if ($backend -eq "cuda") {
-                if ($ln.Contains("cudart") -and ($ln -match "cuda-1[23]\.\d+")) { $cudartAsset = $a }
-                if (($ln -match "bin-win-cuda-1[23]\.\d+") -and -not $ln.Contains("cudart")) { $mainAsset = $a }
-            } elseif ($backend -eq "vulkan") {
-                if ($ln.Contains("bin-win-vulkan")) { $mainAsset = $a }
+        $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/ggml-org/llama.cpp/releases/latest" -Headers @{ "User-Agent" = "ACTU-Setup/7.0" } -TimeoutSec 30
+        $assets = @($rel.assets | Where-Object { $_.name -match 'win.*x64.*\.zip$' })
+        $choices = @($backend) + @("cpu")
+        $installed = $false
+        foreach ($choice in ($choices | Select-Object -Unique)) {
+            $runtime = $null
+            if ($choice -eq "cuda") {
+                $main = $assets | Where-Object { $_.name -match 'bin-win-cuda-12\.\d+-x64' } | Select-Object -First 1
+                if ($main -and $main.name -match 'cuda-(12\.\d+)-x64') {
+                    $version = [regex]::Escape($Matches[1])
+                    $runtime = $assets | Where-Object { $_.name -match "cudart.*cuda-$version(-|\.)" -or $_.name -match "cudart.*-$version(-|\.)" } | Select-Object -First 1
+                }
+                if (-not $runtime) { $main = $null }
             } else {
-                if ($ln.Contains("bin-win-cpu")) { $mainAsset = $a }
+                $main = $assets | Where-Object { $_.name -match "bin-win-$choice-x64\.zip$" } | Select-Object -First 1
+            }
+            if (-not $main) { Log "[SKIPPED] No matching $choice engine archive."; continue }
+
+            $stage = Join-Path $env:TEMP ("ACTU-engine-" + [guid]::NewGuid().ToString("N"))
+            New-Item -ItemType Directory -Path $stage -ErrorAction Stop | Out-Null
+            $unpacked = Join-Path $stage "engine"
+            try {
+                foreach ($asset in @($main, $runtime) | Where-Object { $_ }) {
+                    $zip = Join-Path $stage ([IO.Path]::GetFileName($asset.name))
+                    Log "[DOWNLOAD] $($asset.name)"
+                    Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $zip -UseBasicParsing -TimeoutSec 300 -ErrorAction Stop
+                    Expand-Archive -LiteralPath $zip -DestinationPath $unpacked -Force -ErrorAction Stop
+                }
+                $server = Get-ChildItem -LiteralPath $unpacked -Filter "llama-server.exe" -Recurse | Select-Object -First 1
+                if (-not $server -or -not (Test-EngineServer $server.FullName)) {
+                    throw "The downloaded $choice engine could not start."
+                }
+                $target = Join-Path $engineDir ("setup-" + $choice + "-" + [guid]::NewGuid().ToString("N"))
+                Move-Item -LiteralPath $server.Directory.FullName -Destination $target -ErrorAction Stop
+                Set-Content -LiteralPath (Join-Path $engineDir "setup-engine.txt") -Value (Split-Path -Leaf $target) -Encoding ASCII -ErrorAction Stop
+                Log "[OK] Local chat engine ready with $choice."
+                $installed = $true
+                break
+            } catch {
+                Log "[FAILED] $choice setup: $($_.Exception.Message)"
+            } finally {
+                $resolved = [IO.Path]::GetFullPath($stage)
+                $tempRoot = [IO.Path]::GetFullPath($env:TEMP).TrimEnd('\') + '\'
+                if ($resolved.StartsWith($tempRoot, [StringComparison]::OrdinalIgnoreCase) -and
+                    (Split-Path -Leaf $resolved) -match '^ACTU-engine-[0-9a-f]{32}$') {
+                    Remove-Item -LiteralPath $resolved -Recurse -Force -ErrorAction SilentlyContinue
+                }
             }
         }
-        if (-not $mainAsset) {
-            $mainAsset = $rel.assets | Where-Object { $_.name -match "bin-win-vulkan-x64\.zip|bin-win-cpu-x64\.zip" } | Select-Object -First 1
-        }
-        if ($mainAsset) {
-            $z1 = Join-Path $env:TEMP $mainAsset.name
-            Invoke-WebRequest -Uri $mainAsset.browser_download_url -OutFile $z1 -UseBasicParsing
-            Expand-Archive -Path $z1 -DestinationPath $engineDir -Force
-            Remove-Item $z1 -Force -ErrorAction SilentlyContinue
-            Log "[OK] Extracted $($mainAsset.name)"
-        }
-        if ($cudartAsset) {
-            $z2 = Join-Path $env:TEMP $cudartAsset.name
-            Invoke-WebRequest -Uri $cudartAsset.browser_download_url -OutFile $z2 -UseBasicParsing
-            Expand-Archive -Path $z2 -DestinationPath $engineDir -Force
-            Remove-Item $z2 -Force -ErrorAction SilentlyContinue
-            Log "[OK] Extracted $($cudartAsset.name)"
-        }
+        if (-not $installed) { Log "[UNAVAILABLE] Open ACTU > Hardware to retry engine setup." }
     } catch {
-        Log "llama.cpp download note: $($_.Exception.Message)"
+        Log "[FAILED] Engine setup: $($_.Exception.Message)"
     }
 }
 
